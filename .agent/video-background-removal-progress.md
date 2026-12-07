@@ -1,0 +1,9 @@
+# Video Background Removal Rebuild Progress
+
+## Status Overview
+- [x] **Phase 1: Existing Implementation Audit** — Reproduced bug live (`apple-green.webm`: `selfie_segmenter` `categoryMask !== 0` inverted foreground/background & failed on non-human red apple + green leaves). Documented findings in `project-knowledge/engineering/VIDEO_BACKGROUND_REMOVAL_ARCHITECTURE.md` and `ADR-014`.
+- [x] **Phase 2: Modular Architecture & Shared Core** — Promoted shared mask math, tensor preprocessing, and ONNX session loader to `src/lib/background-removal/` and implemented the 12 dedicated modules in `src/features/videos/background-removal/`.
+- [x] **Phase 3: AI Keyframe Segmentation & Temporal Tracking** — Implemented `ormbg-ONNX` keyframe general segmentation + salient border fallback + `ObjectTracker` coarse-to-fine block motion tracking + scene-change keyframe triggers.
+- [x] **Phase 4: Soft Alpha Matte, Edge Refinement & Green Spill** — Implemented 3-zone trimap `alphaMattingEngine.ts`, speckle/pinhole cleanup, Fast Guided Filter edge locking, temporal EMA stabilization (`edgeRefinementEngine.ts`), and boundary-only `colorDespillEngine.ts` (protecting interior green colors).
+- [x] **Phase 5–6: Video Analysis & Interactive Studio UX** — Added `VideoBgMaskStudio.tsx` scene analysis banner, `AI Segmentation` vs `Chroma Key (FG-Protected)` switcher, multi-object selector, keep/remove brush, and `Processed` / `Original` / `Foreground Mask` checkerboard live preview + settings sliders.
+- [x] **Phase 7–10: Worker Offload, 10-Case Test Suite, Transparent WebM Export & Verification** — Implemented `videoBg.worker.ts`, true WebM/MKV VP9 dual-plane alpha export guard (`videoExportEngine.ts`), `videoBgRemoval.test.ts` (all 10 scenarios), Playwright real-browser `apple-green-e2e.webm` -> `apple-green-e2e-cutout.webm` roundtrip verification, and updated `project-knowledge/` docs.

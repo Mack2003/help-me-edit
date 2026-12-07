@@ -1,0 +1,270 @@
+import { describe, expect, it } from "vitest";
+import {
+  computeChromaKeyMask,
+  fuseSegmentationWithChroma,
+} from "./engine/chroma-key-engine";
+import { compositeRgbaWithMask } from "./engine/compositor";
+import { analyseImageCharacteristics } from "./engine/image-analyser";
+import { refineAlphaMatte } from "./engine/matte-refinement";
+import { routeBackgroundRemovalStrategy } from "./engine/model-router";
+import { assessMatteQuality } from "./engine/quality-assessor";
+import { defaultModelRegistry } from "./models/model-registry";
+import {
+  computeLetterboxGeometry,
+  prepareNormalizedTensorCHW,
+  unpadAndResizeMask,
+} from "./utils/image-preprocessing";
+import {
+  fillSmallInteriorHoles,
+  removeSmallForegroundIslands,
+} from "./utils/mask-processing";
+
+function makeSolidImage(
+  width: number,
+  height: number,
+  bg: [number, number, number],
+  box?: { x0: number; y0: number; x1: number; y1: number; fg: [number, number, number] }
+): Uint8ClampedArray {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = (y * width + x) * 4;
+      const inBox =
+        box && x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1;
+      const c = inBox ? box.fg : bg;
+      data[p] = c[0];
+      data[p + 1] = c[1];
+      data[p + 2] = c[2];
+      data[p + 3] = 255;
+    }
+  }
+  return data;
+}
+
+describe("background-removal model registry & routing", () => {
+  it("explicitly blocks MODNet from running on WebGPU due to verified corruption", () => {
+    expect(defaultModelRegistry.isProviderCompatible("modnet", "webgpu")).toBe(false);
+    expect(defaultModelRegistry.isProviderCompatible("modnet", "wasm")).toBe(true);
+    expect(defaultModelRegistry.isProviderCompatible("ormbg", "webgpu")).toBe(true);
+    expect(defaultModelRegistry.isProviderCompatible("ormbg", "wasm")).toBe(true);
+  });
+
+  it("routes WebGPU desktops to ormbg fp16 and low-RAM/WASM portraits to modnet wasm", () => {
+    const portraitLike = makeSolidImage(
+      128,
+      128,
+      [210, 204, 195],
+      { x0: 32, y0: 20, x1: 96, y1: 120, fg: [220, 155, 120] } // skin-like center
+    );
+
+    const gpuDecision = routeBackgroundRemovalStrategy(portraitLike, 128, 128, {
+      webGpu: true,
+      deviceMemoryGb: 8,
+      hardwareConcurrency: 8,
+      crossOriginIsolated: true,
+    });
+    expect(gpuDecision.primary.modelId).toBe("ormbg");
+    expect(gpuDecision.primary.provider).toBe("webgpu");
+    expect(gpuDecision.primary.dtype).toBe("fp16");
+
+    const wasmDecision = routeBackgroundRemovalStrategy(portraitLike, 128, 128, {
+      webGpu: false,
+      deviceMemoryGb: 4,
+      hardwareConcurrency: 4,
+      crossOriginIsolated: false,
+    });
+    expect(wasmDecision.primary.modelId).toBe("modnet");
+    expect(wasmDecision.primary.provider).toBe("wasm");
+  });
+});
+
+describe("preprocessing & aspect-preserving unpadding", () => {
+  it("letterboxes rectangular inputs without distortion and maps mask coordinates accurately", () => {
+    const geom = computeLetterboxGeometry(1200, 600, 512, 32);
+    expect(geom.scaledWidth).toBe(512);
+    expect(geom.scaledHeight).toBe(256);
+    expect(geom.padX).toBe(0);
+    expect(geom.padY).toBe(128);
+
+    const rgba = makeSolidImage(200, 100, [20, 30, 40], {
+      x0: 60,
+      y0: 25,
+      x1: 140,
+      y1: 75,
+      fg: [230, 230, 230],
+    });
+    const { tensor, geometry } = prepareNormalizedTensorCHW(
+      rgba,
+      200,
+      100,
+      128,
+      "zero-to-one",
+      1
+    );
+    expect(tensor.length).toBe(3 * 128 * 128);
+
+    // Paint an ideal foreground box in padded tensor coordinates & unpad back
+    const syntheticMask = new Float32Array(128 * 128);
+    const { padX, padY, scaledWidth, scaledHeight } = geometry;
+    for (let y = padY; y < padY + scaledHeight; y++) {
+      for (let x = padX; x < padX + scaledWidth; x++) {
+        const origX = ((x - padX) / scaledWidth) * 200;
+        const origY = ((y - padY) / scaledHeight) * 100;
+        if (origX >= 60 && origX < 140 && origY >= 25 && origY < 75) {
+          syntheticMask[y * 128 + x] = 1;
+        }
+      }
+    }
+
+    const restored = unpadAndResizeMask(syntheticMask, 128, 128, geometry, 200, 100);
+    // Center foreground must be opaque; top-left background must be transparent
+    expect(restored[50 * 200 + 100]).toBeGreaterThan(0.95);
+    expect(restored[5 * 200 + 5]).toBeLessThan(0.05);
+  });
+});
+
+describe("chroma-key backdrop detection & foreground protection", () => {
+  it("protects enclosed white highlights inside a subject on a white studio backdrop", () => {
+    const w = 80;
+    const h = 80;
+    const rgba = makeSolidImage(w, h, [250, 250, 250], {
+      x0: 20,
+      y0: 20,
+      x1: 60,
+      y1: 60,
+      fg: [40, 40, 45], // dark frame around enclosed white highlight
+    });
+    // Add pure white interior highlight completely enclosed inside dark frame
+    for (let y = 32; y < 48; y++) {
+      for (let x = 32; x < 48; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 250;
+        rgba[p + 1] = 250;
+        rgba[p + 2] = 250;
+      }
+    }
+
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+    expect(analysis.backdropType).toBe("white");
+
+    const chroma = computeChromaKeyMask(rgba, w, h, analysis);
+    // Outer white corner -> 0
+    expect(chroma[2 * w + 2]).toBe(0);
+    // Dark subject ring -> 1
+    expect(chroma[24 * w + 24]).toBe(1);
+    // Enclosed white highlight -> STILL protected as foreground (1)
+    expect(chroma[40 * w + 40]).toBe(1);
+
+    // Fusion keeps confident AI foreground intact while cleaning border spill
+    const aiMask = new Float32Array(w * h);
+    aiMask.fill(1);
+    aiMask.fill(0.35, 0, w * 4);
+    const fused = fuseSegmentationWithChroma(aiMask, chroma, analysis);
+    expect(fused[1 * w + 10]!).toBeLessThan(0.2);
+    expect(fused[40 * w + 40]).toBe(1);
+  });
+});
+
+describe("matte refinement, speckle cleanup & original RGB preservation", () => {
+  it("removes isolated noise specks, fills pinholes, and preserves opaque original RGB", () => {
+    const w = 64;
+    const h = 64;
+    const mask = new Float32Array(w * h);
+    // Primary foreground block 20..50
+    for (let y = 20; y < 50; y++) {
+      for (let x = 20; x < 50; x++) {
+        mask[y * w + x] = 1;
+      }
+    }
+    // Single 4px interior pinhole at (35,35)
+    mask[35 * w + 35] = 0;
+    mask[35 * w + 36] = 0;
+    // Isolated 2px corner noise speck at (2,2)
+    mask[2 * w + 2] = 0.9;
+    mask[2 * w + 3] = 0.9;
+
+    const { cleaned } = removeSmallForegroundIslands(mask, w, h, 0.35, 24);
+    expect(cleaned[2 * w + 2]).toBe(0);
+    expect(cleaned[30 * w + 30]).toBe(1);
+
+    const filled = fillSmallInteriorHoles(cleaned, w, h, 0.5, 48);
+    expect(filled[35 * w + 35]).toBeGreaterThan(0.9);
+
+    const rgba = makeSolidImage(w, h, [230, 230, 230], {
+      x0: 20,
+      y0: 20,
+      x1: 50,
+      y1: 50,
+      fg: [42, 97, 155],
+    });
+    const refined = refineAlphaMatte(filled, rgba, w, h, "product-crisp");
+    const composited = compositeRgbaWithMask(refined.decontaminatedRgba, refined.mask, w, h);
+
+    // Core opaque foreground pixel MUST keep bit-for-bit original RGB
+    const centerP = (35 * w + 35) * 4;
+    expect(composited.rgba[centerP]).toBe(42);
+    expect(composited.rgba[centerP + 1]).toBe(97);
+    expect(composited.rgba[centerP + 2]).toBe(155);
+    expect(composited.rgba[centerP + 3]).toBeGreaterThanOrEqual(240);
+  });
+});
+
+describe("quality assessor anomaly detection", () => {
+  it("flags hollow-interior + halo ring failure cleanly while passing coherent mattes", () => {
+    const w = 100;
+    const h = 100;
+    const rgba = makeSolidImage(w, h, [200, 195, 190], {
+      x0: 25,
+      y0: 20,
+      x1: 75,
+      y1: 90,
+      fg: [60, 50, 45],
+    });
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+
+    // Coherent solid matte
+    const goodMask = new Float32Array(w * h);
+    for (let y = 20; y < 90; y++) {
+      for (let x = 25; x < 75; x++) {
+        goodMask[y * w + x] = 1;
+      }
+    }
+    const goodMetrics = assessMatteQuality(goodMask, w, h, analysis, 1);
+    expect(goodMetrics.passed).toBe(true);
+    expect(goodMetrics.score).toBeGreaterThanOrEqual(85);
+
+    // Corrupted WebGPU-style hollow interior + halo ring mask
+    const hollowHaloMask = new Float32Array(w * h);
+    for (let y = 20; y < 90; y++) {
+      for (let x = 25; x < 75; x++) {
+        const isRing = x < 30 || x >= 70 || y < 25 || y >= 85;
+        if (isRing) hollowHaloMask[y * w + x] = 0.65;
+      }
+    }
+    const badMetrics = assessMatteQuality(hollowHaloMask, w, h, analysis, 1);
+    expect(badMetrics.passed).toBe(false);
+    expect(badMetrics.interiorHoleRatio).toBeGreaterThan(0.5);
+  });
+
+  it("recovers true modal backdrop RGB when a cropped sprite touches one border edge", () => {
+    const rgba = makeSolidImage(120, 120, [15, 118, 110], {
+      x0: 0,
+      y0: 30,
+      x1: 42,
+      y1: 90,
+      fg: [255, 255, 255],
+    });
+    const analysis = analyseImageCharacteristics(rgba, 120, 120);
+    expect(analysis.dominantBorderRgb).toEqual([15, 118, 110]);
+    expect(analysis.borderInlierRatio).toBeGreaterThan(0.8);
+    expect(analysis.borderInlierUniformity).toBeGreaterThan(0.95);
+    expect(analysis.backdropType).toBe("solid");
+
+    const chroma = computeChromaKeyMask(rgba, 120, 120, analysis);
+    // White subject touching left border remains foreground (1), teal background becomes transparent (0)
+    expect(chroma[60 * 120 + 2]).toBe(1);
+    expect(chroma[60 * 120 + 20]).toBe(1);
+    expect(chroma[10 * 120 + 10]).toBe(0);
+    expect(chroma[60 * 120 + 100]).toBe(0);
+  });
+});
