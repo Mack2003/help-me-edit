@@ -1,7 +1,8 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { AppFooter } from "@/components/layout/AppFooter";
 import { AppHeader } from "@/components/layout/AppHeader";
+import { DEFAULT_OG_IMAGE, ROUTE_SEO, SITE_NAME, SITE_URL } from "@/config/seo";
 import "./globals.css";
 
 const uiSans = Inter({
@@ -16,13 +17,45 @@ const uiMono = JetBrains_Mono({
   display: "swap",
 });
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#090d16" },
+  ],
+};
+
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
+  applicationName: SITE_NAME,
+  authors: [{ name: SITE_NAME, url: SITE_URL }],
+  creator: SITE_NAME,
+  publisher: SITE_NAME,
   title: {
-    default: "Help me EDIT — Private On-Device Media Processing",
-    template: "%s | Help me EDIT",
+    default: ROUTE_SEO.home.title,
+    template: `%s | ${SITE_NAME}`,
   },
-  description:
-    "Convert, compress, resize, trim, and process images, video, and audio locally in your browser with zero server uploads.",
+  description: ROUTE_SEO.home.description,
+  keywords: ROUTE_SEO.home.keywords,
+  openGraph: {
+    type: "website",
+    siteName: SITE_NAME,
+    title: ROUTE_SEO.home.title,
+    description: ROUTE_SEO.home.description,
+    url: SITE_URL,
+    images: [DEFAULT_OG_IMAGE],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: ROUTE_SEO.home.title,
+    description: ROUTE_SEO.home.description,
+    images: [DEFAULT_OG_IMAGE.url],
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },

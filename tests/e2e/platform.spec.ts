@@ -96,6 +96,9 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       "/icon.png",
       "/apple-icon.png",
       "/manifest.webmanifest",
+      "/sitemap.xml",
+      "/robots.txt",
+      "/brand/og-cover.png",
       "/brand/logo-mark.png",
       "/brand/icon-192.png",
     ];
@@ -103,6 +106,25 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       const status = await page.evaluate(async (u) => (await fetch(u)).status, url);
       expect(status).toBe(200);
     }
+
+    const seoChecks = await page.evaluate(() => ({
+      hasCanonical: Boolean(document.querySelector('link[rel="canonical"]')?.getAttribute("href")),
+      hasDescription: Boolean(
+        document.querySelector('meta[name="description"]')?.getAttribute("content")
+      ),
+      hasKeywords: Boolean(
+        document.querySelector('meta[name="keywords"]')?.getAttribute("content")
+      ),
+      hasOgImage: Boolean(
+        document.querySelector('meta[property="og:image"]')?.getAttribute("content")
+      ),
+      jsonLdCount: document.querySelectorAll('script[type="application/ld+json"]').length,
+    }));
+    expect(seoChecks.hasCanonical).toBe(true);
+    expect(seoChecks.hasDescription).toBe(true);
+    expect(seoChecks.hasKeywords).toBe(true);
+    expect(seoChecks.hasOgImage).toBe(true);
+    expect(seoChecks.jsonLdCount).toBeGreaterThanOrEqual(2);
 
     const desktopOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth

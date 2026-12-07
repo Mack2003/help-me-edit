@@ -22,7 +22,7 @@
 | `upload/` | `MediaDropzone`, `ValidationErrorBanner` | `src/components/upload/*` | **Implemented** |
 | `processing/` | `QueueList`, `QueueItemCard`, `BatchSummaryBar` | `src/components/processing/*` | **Implemented** |
 | `media/` | `MediaMetadataPill`, `ImageComparisonSlider`, `AudioPreviewPlayer`, `VideoPreviewPlayer`, `VideoCropPreview` | `src/components/media/*` | **Implemented** |
-| `shared/` | `ToolErrorBoundary`, `CapabilityNotice`, `FormatBadge`, `ToolRouteShell`, `Phase2WorkspaceShell` | `src/components/shared/*` | **Implemented** |
+| `shared/` | `ToolErrorBoundary`, `CapabilityNotice`, `FormatBadge`, `ToolRouteShell`, `ToolSeoContent` (`SeoStructuredData.tsx`), `Phase2WorkspaceShell` | `src/components/shared/*` | **Implemented** |
 
 ---
 

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -13,10 +14,14 @@ import {
   Sparkles,
 } from "lucide-react";
 import { CapabilityNotice } from "@/components/shared/CapabilityNotice";
+import { ToolSeoContent } from "@/components/shared/SeoStructuredData";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { buildToolMetadata } from "@/config/seo";
 import { TOOL_ROUTES } from "@/config/tools";
+
+export const metadata: Metadata = buildToolMetadata("home");
 
 const TOOL_ICONS = {
   "image-tools": FileImage,
@@ -40,13 +45,13 @@ export default function HomePage() {
           </div>
 
           <h1 className="text-3xl font-semibold tracking-tight text-foreground sm:text-4xl lg:text-[2.65rem] lg:leading-[1.15]">
-            Process images, audio, and video directly on your device.
+            Edit, convert &amp; remove backgrounds — directly on your device.
           </h1>
 
           <p className="max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-base">
-            Convert WebP and AVIF, remove backgrounds with on-device AI, resize batches, and export
-            streaming ZIPs inside isolated Web Workers without sending a single byte to external
-            servers.
+            Remove image &amp; video backgrounds with AI, convert WebP, AVIF, MP4, MP3, Opus &amp;
+            WAV, extract video frames, normalize LUFS audio, and generate sprite sheets inside
+            isolated Web Workers with zero uploads.
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -122,7 +127,7 @@ export default function HomePage() {
                         alt={tool.imageAlt}
                         fill
                         loading="lazy"
-                        sizes="(max-width: 640px) 100vw, 50vw"
+                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
                         className="object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                       />
                     </div>
@@ -220,6 +225,8 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+
+      <ToolSeoContent routeKey="home" />
     </div>
   );
 }

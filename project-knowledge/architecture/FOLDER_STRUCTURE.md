@@ -25,7 +25,7 @@ src/
 │   ├── upload/                   # Dropzone, FilePicker, ValidationAlert
 │   ├── media/                    # ImagePreview, ComparisonSlider, AudioPlayer, VideoPreview, VideoCropPreview
 │   ├── processing/               # QueueList, QueueItemCard, ProgressBar, BatchActionBar
-│   └── shared/                   # ErrorBoundary, CapabilityBanner, FormatBadge
+│   └── shared/                   # ErrorBoundary, CapabilityBanner, FormatBadge, SeoStructuredData, ToolRouteShell
 │
 ├── features/                     # Feature-sliced domain modules
 │   ├── images/
