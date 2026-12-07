@@ -3,7 +3,7 @@ import { ToolRouteShell } from "@/components/shared/ToolRouteShell";
 import { VideoAudioExtractorLoader } from "@/features/audio-extractor/components/VideoAudioExtractorLoader";
 
 export const metadata: Metadata = {
-  title: "Video Audio Extractor — Local Media Studio",
+  title: "Video Audio Extractor",
   description:
     "Extract audio tracks from MP4, WebM, MKV & MOV videos locally with lossless stream copy or full EQ, loudness normalization, denoise, trim, and MP3/Opus/WAV/FLAC encoding.",
 };

@@ -21,7 +21,7 @@ src/
 │
 ├── components/                   # Reusable cross-feature UI components (no domain logic)
 │   ├── ui/                       # shadcn/ui primitives (button, slider, select, progress, etc.)
-│   ├── layout/                   # Navbar, ToolSwitcher, Footer, PrivacyBadge
+│   ├── layout/                   # BrandLogo, Navbar, ToolSwitcher, Footer, PrivacyBadge
 │   ├── upload/                   # Dropzone, FilePicker, ValidationAlert
 │   ├── media/                    # ImagePreview, ComparisonSlider, AudioPlayer, VideoPreview, VideoCropPreview
 │   ├── processing/               # QueueList, QueueItemCard, ProgressBar, BatchActionBar

@@ -3,7 +3,7 @@ import { ToolRouteShell } from "@/components/shared/ToolRouteShell";
 import { SpriteSheetLoader } from "@/features/sprite-sheet/components/SpriteSheetLoader";
 
 export const metadata: Metadata = {
-  title: "Sprite Sheet Generator — Local Media Studio",
+  title: "Sprite Sheet Generator",
   description:
     "Pack individual images into custom-dimension sprite sheets, swap or reorder sprites, preview animations live, and export PNG/WebP + JSON Atlas + CSS locally.",
 };

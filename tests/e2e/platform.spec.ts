@@ -52,7 +52,7 @@ async function createSyntheticWebmInBrowser(page: Page): Promise<string> {
   return outPath;
 }
 
-test.describe("LocalMedia Studio — End-to-End Verification", () => {
+test.describe("Help me EDIT — End-to-End Verification", () => {
   test("Landing page loads WebP assets, COOP/COEP isolation, and responsive layouts without overflow", async ({
     page,
   }) => {
@@ -65,6 +65,8 @@ test.describe("LocalMedia Studio — End-to-End Verification", () => {
     // Desktop 1440px
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
+    await expect(page).toHaveTitle(/Help me EDIT/i);
+    await expect(page.getByRole("banner").getByText("Help me EDIT")).toBeVisible();
 
     const isolated = await page.evaluate(() => window.crossOriginIsolated);
     expect(isolated).toBe(true);
@@ -87,6 +89,19 @@ test.describe("LocalMedia Studio — End-to-End Verification", () => {
     for (const img of imgStats) {
       expect(img.complete).toBe(true);
       expect(img.naturalWidth).toBeGreaterThan(0);
+    }
+
+    const brandUrls = [
+      "/favicon.ico",
+      "/icon.png",
+      "/apple-icon.png",
+      "/manifest.webmanifest",
+      "/brand/logo-mark.png",
+      "/brand/icon-192.png",
+    ];
+    for (const url of brandUrls) {
+      const status = await page.evaluate(async (u) => (await fetch(u)).status, url);
+      expect(status).toBe(200);
     }
 
     const desktopOverflow = await page.evaluate(

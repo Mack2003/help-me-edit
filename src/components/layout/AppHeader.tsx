@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Layers } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 import { PrivacyBadge } from "./PrivacyBadge";
 import { ThemeToggle } from "./ThemeToggle";
 import { DesktopToolsNav, MobileToolsDrawer } from "./ToolSwitcher";
@@ -13,11 +13,8 @@ export function AppHeader() {
             href="/"
             className="flex shrink-0 items-center gap-2 font-semibold tracking-tight text-foreground"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <Layers className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <span className="hidden sm:inline">LocalMedia Studio</span>
-            <span className="sm:hidden">LocalMedia</span>
+            <BrandLogo size={32} />
+            <span className="whitespace-nowrap">Help me EDIT</span>
           </Link>
 
           <DesktopToolsNav />

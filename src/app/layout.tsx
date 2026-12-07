@@ -18,11 +18,19 @@ const uiMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "LocalMedia Studio — Private On-Device Media Processing",
-    template: "%s | LocalMedia Studio",
+    default: "Help me EDIT — Private On-Device Media Processing",
+    template: "%s | Help me EDIT",
   },
   description:
     "Convert, compress, resize, trim, and process images, video, and audio locally in your browser with zero server uploads.",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/icon.png", type: "image/png", sizes: "96x96" },
+    ],
+    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
+    shortcut: "/favicon.ico",
+  },
 };
 
 export default function RootLayout({

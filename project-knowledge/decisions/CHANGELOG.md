@@ -4,6 +4,15 @@ All notable architectural, documentation, and application changes are recorded h
 
 ---
 
+## [Brand Name (Help me EDIT), Icon & Favicon Suite + Sprite Sheet Clean Header] - 2026-12-07
+
+### Added & Changed
+- **App Rebranding to `Help me EDIT`:** Updated header branding (`AppHeader.tsx`, `BrandLogo.tsx`), page metadata titles (`layout.tsx`, `audio-extractor`, `frame-extractor`, `sprite-sheet`), web manifest (`src/app/manifest.ts`), sprite sheet atlas metadata (`spriteSheet.ts`), and Playwright E2E checks to **Help me EDIT**.
+- **Brand Icon & Multi-Size Favicon Variations:** Generated tight-cropped transparent marks (`public/brand/logo-mark.png`, `logo-mark-512.png`, dark-surface `logo-mark-dark.png`), PWA icons (`public/brand/icon-192.png`, `icon-512.png`, `icon-maskable-512.png`), Apple touch icon (`src/app/apple-icon.png`), Next.js app icon (`src/app/icon.png`), multi-resolution `src/app/favicon.ico` (`16×16`, `32×32`, `48×48`), and `src/app/manifest.ts` from the custom filmstrip-and-wand emblem. Replaced the header `Layers` icon in `AppHeader.tsx` with `BrandLogo.tsx` and wired explicit metadata icon links in `src/app/layout.tsx`.
+- **Sprite Sheet Direct Header (`src/app/sprite-sheet/page.tsx`, `src/components/shared/ToolRouteShell.tsx`):** Added `showShellCard?: boolean` on `ToolRouteShell` and set `showShellCard={false}` on `/sprite-sheet` to remove the redundant top description card while preserving RSC `<Suspense>` streaming.
+
+---
+
 ## [Auto Sprite Sheet Generator & Edge-Grazing Backdrop Recovery] - 2026-12-07
 
 ### Added

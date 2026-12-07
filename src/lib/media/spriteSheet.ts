@@ -439,7 +439,7 @@ export function generateSpriteAtlasJson(
     {
       frames,
       meta: {
-        app: "LocalMedia Studio Sprite Sheet Generator",
+        app: "Help me EDIT Sprite Sheet Generator",
         version: "1.0",
         image: sheetFilename,
         size: { w: layout.sheetWidth, h: layout.sheetHeight },

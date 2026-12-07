@@ -18,7 +18,7 @@
 
 | Category | Component | Path | Status |
 |---|---|---|---|
-| `layout/` | `AppHeader`, `DesktopToolsNav` (hover Mega Menu) & `MobileToolsDrawer` (`ToolSwitcher.tsx`), `AppFooter`, `PrivacyBadge`, `ThemeToggle` | `src/components/layout/*` | **Implemented** |
+| `layout/` | `AppHeader`, `BrandLogo`, `DesktopToolsNav` (hover Mega Menu) & `MobileToolsDrawer` (`ToolSwitcher.tsx`), `AppFooter`, `PrivacyBadge`, `ThemeToggle` | `src/components/layout/*` | **Implemented** |
 | `upload/` | `MediaDropzone`, `ValidationErrorBanner` | `src/components/upload/*` | **Implemented** |
 | `processing/` | `QueueList`, `QueueItemCard`, `BatchSummaryBar` | `src/components/processing/*` | **Implemented** |
 | `media/` | `MediaMetadataPill`, `ImageComparisonSlider`, `AudioPreviewPlayer`, `VideoPreviewPlayer`, `VideoCropPreview` | `src/components/media/*` | **Implemented** |

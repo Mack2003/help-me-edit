@@ -3,7 +3,7 @@ import { ToolRouteShell } from "@/components/shared/ToolRouteShell";
 import { FrameExtractorLoader } from "@/features/frame-extractor/components/FrameExtractorLoader";
 
 export const metadata: Metadata = {
-  title: "Video Frame Extractor — Local Media Studio",
+  title: "Video Frame Extractor",
   description:
     "Cut out video frames locally at custom FPS, reframe aspect ratios (1:1, 16:9, 9:16, banners, custom), adjust quality, and download WebP, JPEG, PNG, AVIF or ZIP.",
 };
