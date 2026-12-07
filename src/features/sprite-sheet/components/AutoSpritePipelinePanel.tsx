@@ -31,12 +31,14 @@ import {
 import {
   formatUniformSpriteFrameName,
   type AutoSpriteConfig,
+  type AutoSpritePortionMode,
   type AutoSpriteProgressState,
 } from "../services/autoSpritePipeline";
 
 export interface AutoSpritePipelinePanelProps {
   config: AutoSpriteConfig;
   videoMeta: VideoSourceMetadata | null;
+  currentTimestampSec: number;
   targetGeometry: ComputedFrameGeometry | null;
   estimatedFrameCount: number;
   progressState: AutoSpriteProgressState;
@@ -49,6 +51,7 @@ export interface AutoSpritePipelinePanelProps {
 }
 
 const AUTO_FPS_PRESETS = [1, 2, 4, 8, 12] as const;
+const FIXED_WINDOW_PRESETS = [0.5, 1, 1.5, 2] as const;
 
 function StepCard({
   title,
@@ -100,6 +103,7 @@ function StepCard({
 export function AutoSpritePipelinePanel({
   config,
   videoMeta,
+  currentTimestampSec,
   targetGeometry,
   estimatedFrameCount,
   progressState,
@@ -295,13 +299,155 @@ export function AutoSpritePipelinePanel({
           </div>
         </StepCard>
 
-        {/* Step 2: Frame Extraction Rate, Range & Uniform Serial Naming */}
+        {/* Step 2: Fixed Video Portion, Frame Extraction Rate & Uniform Serial Naming */}
         <StepCard
-          title="2. Frame Extraction & Naming"
-          subtitle="Cadence + uniform serial prefix"
+          title="2. Video Portion & Frame Extraction"
+          subtitle="Trim portion + cadence + clip prefix"
           icon={Clock}
           badge={`${estimatedFrameCount} est.`}
         >
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <Label htmlFor="auto-portion-mode">Video Portion</Label>
+              <span className="font-mono text-[10px] text-primary">
+                {config.startSec.toFixed(2)}s –{" "}
+                {(config.endSec > config.startSec ? config.endSec : duration).toFixed(2)}s
+              </span>
+            </div>
+            <Select
+              id="auto-portion-mode"
+              value={config.portionMode ?? "full"}
+              onChange={(e) => {
+                const nextMode = e.target.value as AutoSpritePortionMode;
+                const dur = Math.max(0.1, duration || 1);
+                if (nextMode === "full") {
+                  onUpdateConfig({
+                    portionMode: "full",
+                    startSec: 0,
+                    endSec: Number(dur.toFixed(2)),
+                  });
+                } else if (nextMode === "fixed-window") {
+                  const win = Math.min(dur, config.fixedWindowSec ?? 1.0);
+                  const anchor = Math.min(
+                    Math.max(0, Number(currentTimestampSec.toFixed(2))),
+                    Math.max(0, Number((dur - win).toFixed(2)))
+                  );
+                  onUpdateConfig({
+                    portionMode: "fixed-window",
+                    fixedWindowSec: win,
+                    startSec: anchor,
+                    endSec: Number(Math.min(dur, anchor + win).toFixed(2)),
+                  });
+                } else {
+                  onUpdateConfig({ portionMode: "custom" });
+                }
+              }}
+            >
+              <option value="full">Full Video Duration</option>
+              <option value="custom">Custom Trim Range (Start → End)</option>
+              <option value="fixed-window">Fixed Duration Portion Window</option>
+            </Select>
+          </div>
+
+          {config.portionMode === "fixed-window" ? (
+            <div className="space-y-2 rounded-lg border border-border bg-surface p-2.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-medium text-foreground">Fixed Window Length</span>
+                <span className="font-mono text-primary">
+                  {(config.fixedWindowSec ?? 1.0).toFixed(2)}s
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {FIXED_WINDOW_PRESETS.map((winSec) => (
+                  <button
+                    key={winSec}
+                    type="button"
+                    onClick={() => {
+                      const dur = Math.max(0.1, duration || winSec);
+                      const clampedWin = Math.min(dur, winSec);
+                      const maxStart = Math.max(0, dur - clampedWin);
+                      const start = Math.min(config.startSec, maxStart);
+                      onUpdateConfig({
+                        portionMode: "fixed-window",
+                        fixedWindowSec: winSec,
+                        startSec: Number(start.toFixed(2)),
+                        endSec: Number(Math.min(dur, start + clampedWin).toFixed(2)),
+                      });
+                    }}
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[10px] cursor-pointer ${
+                      Math.abs((config.fixedWindowSec ?? 1.0) - winSec) < 0.02
+                        ? "border-primary bg-primary/15 text-foreground"
+                        : "border-border bg-surface-elevated text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {winSec}s
+                  </button>
+                ))}
+                <Input
+                  type="number"
+                  aria-label="Custom fixed portion length seconds"
+                  min={0.1}
+                  max={Math.max(1, duration || 600)}
+                  step={0.1}
+                  value={config.fixedWindowSec ?? 1.0}
+                  onChange={(e) => {
+                    const dur = Math.max(0.1, duration || 10);
+                    const win = Math.max(0.1, Math.min(dur, Number(e.target.value) || 1));
+                    const start = Math.min(config.startSec, Math.max(0, dur - win));
+                    onUpdateConfig({
+                      portionMode: "fixed-window",
+                      fixedWindowSec: win,
+                      startSec: Number(start.toFixed(2)),
+                      endSec: Number(Math.min(dur, start + win).toFixed(2)),
+                    });
+                  }}
+                  className="h-6 w-16 px-1.5 font-mono text-[11px]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span>Window Start</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dur = Math.max(0.1, duration || 1);
+                      const win = Math.min(dur, config.fixedWindowSec ?? 1.0);
+                      const anchor = Math.min(
+                        currentTimestampSec,
+                        Math.max(0, dur - win)
+                      );
+                      onUpdateConfig({
+                        startSec: Number(anchor.toFixed(2)),
+                        endSec: Number(Math.min(dur, anchor + win).toFixed(2)),
+                      });
+                    }}
+                    className="text-[10px] font-medium text-primary hover:underline cursor-pointer"
+                  >
+                    Anchor at Playhead ({currentTimestampSec.toFixed(2)}s)
+                  </button>
+                </div>
+                <Slider
+                  min={0}
+                  max={Math.max(0.1, Number(Math.max(0, (duration || 1) - (config.fixedWindowSec ?? 1)).toFixed(2)))}
+                  step={0.05}
+                  value={Math.min(
+                    config.startSec,
+                    Math.max(0, (duration || 1) - (config.fixedWindowSec ?? 1))
+                  )}
+                  onValueChange={(nextStart) => {
+                    const dur = Math.max(0.1, duration || 1);
+                    const win = Math.min(dur, config.fixedWindowSec ?? 1.0);
+                    onUpdateConfig({
+                      startSec: Number(nextStart.toFixed(2)),
+                      endSec: Number(Math.min(dur, nextStart + win).toFixed(2)),
+                    });
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <Label htmlFor="auto-sprite-fps">Frames Per Second</Label>
@@ -347,11 +493,20 @@ export function AutoSpritePipelinePanel({
                 type="number"
                 min={0}
                 max={Math.max(0, duration)}
-                step={0.1}
+                step={0.05}
                 value={config.startSec}
-                onChange={(e) =>
-                  onUpdateConfig({ startSec: Math.max(0, Number(e.target.value) || 0) })
-                }
+                onChange={(e) => {
+                  const s = Math.max(0, Math.min(duration || 3600, Number(e.target.value) || 0));
+                  const win = config.fixedWindowSec ?? 1;
+                  onUpdateConfig({
+                    portionMode:
+                      config.portionMode === "fixed-window" ? "fixed-window" : "custom",
+                    startSec: s,
+                    ...(config.portionMode === "fixed-window"
+                      ? { endSec: Number(Math.min(duration || s + win, s + win).toFixed(2)) }
+                      : {}),
+                  });
+                }}
                 className="h-8 font-mono text-xs"
               />
             </div>
@@ -362,10 +517,13 @@ export function AutoSpritePipelinePanel({
                 type="number"
                 min={0}
                 max={Math.max(0, duration || 3600)}
-                step={0.1}
+                step={0.05}
                 value={config.endSec}
                 onChange={(e) =>
-                  onUpdateConfig({ endSec: Math.max(0, Number(e.target.value) || 0) })
+                  onUpdateConfig({
+                    portionMode: "custom",
+                    endSec: Math.max(config.startSec, Number(e.target.value) || 0),
+                  })
                 }
                 className="h-8 font-mono text-xs"
               />
@@ -376,11 +534,11 @@ export function AutoSpritePipelinePanel({
                 id="auto-max-frames"
                 type="number"
                 min={2}
-                max={60}
+                max={120}
                 value={config.maxFramesLimit}
                 onChange={(e) =>
                   onUpdateConfig({
-                    maxFramesLimit: Math.max(2, Math.min(60, Number(e.target.value) || 24)),
+                    maxFramesLimit: Math.max(2, Math.min(120, Number(e.target.value) || 24)),
                   })
                 }
                 className="h-8 font-mono text-xs"
@@ -390,7 +548,7 @@ export function AutoSpritePipelinePanel({
 
           <div className="space-y-1">
             <div className="flex items-center justify-between text-xs">
-              <Label htmlFor="auto-prefix-input">Uniform Naming Convention</Label>
+              <Label htmlFor="auto-prefix-input">Clip / Animation Name</Label>
               <span className="font-mono text-[10px] text-primary">{sampleFilename}</span>
             </div>
             <Input
@@ -399,6 +557,21 @@ export function AutoSpritePipelinePanel({
               onChange={(e) => onUpdateConfig({ filenamePrefix: e.target.value })}
               placeholder="sprite_frame"
               className="h-8 font-mono text-xs"
+            />
+          </div>
+
+          <div className="flex items-center justify-between rounded-lg border border-border bg-surface px-2.5 py-2">
+            <div>
+              <p className="text-xs font-medium text-foreground">Append Clip to Sheet</p>
+              <p className="text-[10px] text-muted-foreground">
+                Add this extracted clip after existing frames
+              </p>
+            </div>
+            <Switch
+              id="auto-append-clip-toggle"
+              checked={Boolean(config.appendToExisting)}
+              onCheckedChange={(checked) => onUpdateConfig({ appendToExisting: checked })}
+              aria-label="Append extracted clip to existing sprite sheet"
             />
           </div>
         </StepCard>

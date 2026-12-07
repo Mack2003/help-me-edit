@@ -43,6 +43,7 @@ export interface SpriteSheetConfig {
   fitMode: SpriteCellFitMode;
   trimTransparent: boolean;
   pixelated: boolean;
+  alignAnimationsToNewRows?: boolean;
   backgroundHex: string; // "transparent" or hex string
   outputFormat: EncodableImageFormat;
   quality: number;
@@ -63,6 +64,7 @@ export const DEFAULT_SPRITE_SHEET_CONFIG: SpriteSheetConfig = {
   fitMode: "contain",
   trimTransparent: false,
   pixelated: false,
+  alignAnimationsToNewRows: false,
   backgroundHex: "transparent",
   outputFormat: "png",
   quality: 92,
@@ -79,14 +81,24 @@ export interface SpriteBounds {
 export interface SpriteFrameInputMeta {
   id: string;
   name: string;
+  groupName?: string;
   width: number;
   height: number;
   trimBounds?: SpriteBounds;
 }
 
+export interface SpriteAnimationRange {
+  id: string;
+  name: string;
+  startFrame: number; // 0-based inclusive index
+  endFrame: number; // 0-based inclusive index
+  fps?: number;
+}
+
 export interface SpriteCellPlacement {
   frameId: string;
   name: string;
+  groupName?: string;
   index: number;
   col: number;
   row: number;
@@ -205,14 +217,48 @@ export function computeSpriteSheetLayout(
   let rows = 1;
   if (config.layoutMode === "auto-grid") {
     columns = Math.max(1, Math.ceil(Math.sqrt(frames.length)));
-    rows = Math.max(1, Math.ceil(frames.length / columns));
   } else {
     columns = Math.max(1, Math.min(256, Math.round(config.columns || 1)));
-    const minRows = Math.ceil(frames.length / columns);
-    rows =
-      config.layoutMode === "fixed-grid"
-        ? Math.max(minRows, Math.round(config.rows || minRows))
-        : Math.max(1, Math.round(config.rows || minRows));
+  }
+
+  // Assign (col, row) coordinates, optionally starting each animation group on a fresh row
+  const cellCoords: Array<{ col: number; row: number }> = [];
+  if (config.alignAnimationsToNewRows) {
+    let curCol = 0;
+    let curRow = 0;
+    let prevGroup = frames[0]?.groupName;
+    for (let i = 0; i < frames.length; i += 1) {
+      const grp = frames[i]?.groupName;
+      if (i > 0 && grp && prevGroup && grp !== prevGroup && curCol > 0) {
+        curRow += 1;
+        curCol = 0;
+      }
+      cellCoords.push({ col: curCol, row: curRow });
+      prevGroup = grp ?? prevGroup;
+      curCol += 1;
+      if (curCol >= columns) {
+        curCol = 0;
+        curRow += 1;
+      }
+    }
+  } else {
+    for (let i = 0; i < frames.length; i += 1) {
+      cellCoords.push({
+        col: i % columns,
+        row: Math.floor(i / columns),
+      });
+    }
+  }
+
+  const maxRowUsed = cellCoords.reduce((acc, c) => Math.max(acc, c.row), 0);
+  const minRowsRequired = maxRowUsed + 1;
+
+  if (config.layoutMode === "auto-grid") {
+    rows = minRowsRequired;
+  } else if (config.layoutMode === "fixed-grid") {
+    rows = Math.max(minRowsRequired, Math.round(config.rows || minRowsRequired));
+  } else {
+    rows = Math.max(1, Math.round(config.rows || minRowsRequired));
   }
 
   const effectiveBoxes = frames.map((f) =>
@@ -243,16 +289,17 @@ export function computeSpriteSheetLayout(
   }
 
   const { fx, fy } = getAlignmentFactors(config.alignment);
-  const maxSlots = config.layoutMode === "exact-sheet-size" ? columns * rows : frames.length;
-  const count = Math.min(frames.length, maxSlots);
-
   const placements: SpriteCellPlacement[] = [];
 
-  for (let i = 0; i < count; i += 1) {
+  for (let i = 0; i < frames.length; i += 1) {
     const f = frames[i]!;
     const box = effectiveBoxes[i]!;
-    const col = i % columns;
-    const row = Math.floor(i / columns);
+    const coord = cellCoords[i]!;
+    const col = coord.col;
+    const row = coord.row;
+    if (config.layoutMode === "exact-sheet-size" && row >= rows) {
+      continue;
+    }
     const cellX = padding + col * (cellWidth + spacing);
     const cellY = padding + row * (cellHeight + spacing);
 
@@ -303,6 +350,7 @@ export function computeSpriteSheetLayout(
     placements.push({
       frameId: f.id,
       name: f.name,
+      groupName: f.groupName,
       index: i,
       col,
       row,
@@ -415,14 +463,21 @@ export async function exportSpriteSheetImage(
  */
 export function generateSpriteAtlasJson(
   layout: ComputedSpriteSheetLayout,
-  sheetFilename: string
+  sheetFilename: string,
+  animations?: ReadonlyArray<SpriteAnimationRange>
 ): string {
   const frames: Record<string, unknown> = {};
+  const frameKeysByIndex = new Map<number, string>();
+  const placementsByIndex = new Map<number, SpriteCellPlacement>();
+
   for (const p of layout.placements) {
     const uniqueKey = `${String(p.index).padStart(3, "0")}_${p.name}`;
+    frameKeysByIndex.set(p.index, uniqueKey);
+    placementsByIndex.set(p.index, p);
     frames[uniqueKey] = {
       frame: { x: p.drawX, y: p.drawY, w: p.drawWidth, h: p.drawHeight },
       cell: { x: p.cellX, y: p.cellY, w: p.cellWidth, h: p.cellHeight, col: p.col, row: p.row },
+      ...(p.groupName ? { animation: p.groupName } : {}),
       rotated: false,
       trimmed: p.srcWidth !== p.sourceWidth || p.srcHeight !== p.sourceHeight,
       spriteSourceSize: {
@@ -435,28 +490,62 @@ export function generateSpriteAtlasJson(
     };
   }
 
-  return JSON.stringify(
-    {
-      frames,
-      meta: {
-        app: "Help me EDIT Sprite Sheet Generator",
-        version: "1.0",
-        image: sheetFilename,
-        size: { w: layout.sheetWidth, h: layout.sheetHeight },
-        grid: {
-          columns: layout.columns,
-          rows: layout.rows,
-          cellWidth: layout.cellWidth,
-          cellHeight: layout.cellHeight,
-          spacing: layout.spacingPx,
-          padding: layout.paddingPx,
-        },
-        scale: "1",
+  const animationsMap: Record<string, unknown> = {};
+  if (animations && animations.length > 0 && layout.placements.length > 0) {
+    const maxIdx = layout.placements.length - 1;
+    for (const anim of animations) {
+      const cleanName = anim.name.trim() || "animation";
+      const start = Math.max(0, Math.min(maxIdx, Math.min(anim.startFrame, anim.endFrame)));
+      const end = Math.max(start, Math.min(maxIdx, Math.max(anim.startFrame, anim.endFrame)));
+      const frameKeys: string[] = [];
+      let rowStart = Number.POSITIVE_INFINITY;
+      let rowEnd = 0;
+
+      for (let idx = start; idx <= end; idx += 1) {
+        const key = frameKeysByIndex.get(idx);
+        const placement = placementsByIndex.get(idx);
+        if (key) frameKeys.push(key);
+        if (placement) {
+          rowStart = Math.min(rowStart, placement.row);
+          rowEnd = Math.max(rowEnd, placement.row);
+        }
+      }
+
+      animationsMap[cleanName] = {
+        frameKeys,
+        startFrame: start,
+        endFrame: end,
+        firstFrame: start + 1,
+        lastFrame: end + 1,
+        frameCount: end - start + 1,
+        rowStart: Number.isFinite(rowStart) ? rowStart : 0,
+        rowEnd,
+        fps: anim.fps ?? 12,
+      };
+    }
+  }
+
+  const payload: Record<string, unknown> = {
+    frames,
+    ...(Object.keys(animationsMap).length > 0 ? { animations: animationsMap } : {}),
+    meta: {
+      app: "Help me EDIT Sprite Sheet Generator",
+      version: "1.0",
+      image: sheetFilename,
+      size: { w: layout.sheetWidth, h: layout.sheetHeight },
+      grid: {
+        columns: layout.columns,
+        rows: layout.rows,
+        cellWidth: layout.cellWidth,
+        cellHeight: layout.cellHeight,
+        spacing: layout.spacingPx,
+        padding: layout.paddingPx,
       },
+      scale: "1",
     },
-    null,
-    2
-  );
+  };
+
+  return JSON.stringify(payload, null, 2);
 }
 
 /**
@@ -606,4 +695,122 @@ export function sortItemsByFilenameSerial<T>(
     sortedBySerial: true,
     serialCount,
   };
+}
+
+/**
+ * Extracts a clean animation group identifier from a sprite filename
+ * (e.g. `walk_0001_0-25s.png` -> `walk`, `hero-idle-24.png` -> `hero-idle`).
+ */
+export function inferAnimationGroupName(filename: string): string {
+  const stem = filename.replace(/\.[^.]+$/, "");
+  const cleaned = stem
+    .replace(/(?:^|[\s_\-(])\d+\s*[xX×]\s*\d+(?=$|[\s_\-)])/gi, "")
+    .replace(/(?:^|[_\-\s])\d+-\d+s(?=$|[_\-\s])/gi, "")
+    .replace(/(?:^|[_\-\s])v\d+(?=$|[_\-\s])/gi, "")
+    .replace(/[\s_\-]*\d+[\s_\-]*/g, " ")
+    .trim()
+    .replace(/\s+/g, "_");
+  return cleaned || stem || "clip";
+}
+
+/**
+ * Sorts uploaded sprite frames cleanly by animation batch/group first (preserving
+ * batch appearance order so animation A 1..24 never interleaves with animation B 1..40),
+ * and ascending numerically by filename serial within each group.
+ */
+export function sortItemsByBatchAndSerial<T>(
+  items: ReadonlyArray<T>,
+  getName: (item: T) => string,
+  getGroup: (item: T) => string | undefined
+): { items: T[]; sortedBySerial: boolean; serialCount: number; groupCount: number } {
+  if (items.length === 0) {
+    return { items: [], sortedBySerial: false, serialCount: 0, groupCount: 0 };
+  }
+
+  const resolvedGroups = items.map((it) => {
+    const explicit = getGroup(it)?.trim();
+    return explicit || inferAnimationGroupName(getName(it));
+  });
+
+  // Check if explicit groups OR >= 2 frames share multi-group prefixes
+  const groupCounts = new Map<string, number>();
+  for (const g of resolvedGroups) {
+    groupCounts.set(g, (groupCounts.get(g) ?? 0) + 1);
+  }
+  const hasExplicitGroups = items.some((it) => Boolean(getGroup(it)?.trim()));
+  const multiFrameGroups = Array.from(groupCounts.values()).filter((c) => c >= 2).length;
+
+  if (!hasExplicitGroups && multiFrameGroups <= 1 && groupCounts.size === items.length) {
+    const flat = sortItemsByFilenameSerial(items, getName);
+    return {
+      ...flat,
+      groupCount: 1,
+    };
+  }
+
+  const buckets = new Map<string, T[]>();
+  const order: string[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const g = resolvedGroups[i]!;
+    if (!buckets.has(g)) {
+      buckets.set(g, []);
+      order.push(g);
+    }
+    buckets.get(g)!.push(items[i]!);
+  }
+
+  const out: T[] = [];
+  let totalSerial = 0;
+  for (const g of order) {
+    const sorted = sortItemsByFilenameSerial(buckets.get(g)!, getName);
+    out.push(...sorted.items);
+    totalSerial += sorted.serialCount;
+  }
+
+  return {
+    items: out,
+    sortedBySerial: totalSerial > 0,
+    serialCount: totalSerial,
+    groupCount: order.length,
+  };
+}
+
+/**
+ * Derives contiguous `SpriteAnimationRange[]` from ordered sprite frames based on their `groupName`.
+ */
+export function deriveAnimationRangesFromFrames(
+  frames: ReadonlyArray<Pick<SpriteFrameInputMeta, "name" | "groupName">>,
+  defaultFps = 12
+): SpriteAnimationRange[] {
+  if (frames.length === 0) return [];
+  const ranges: SpriteAnimationRange[] = [];
+
+  let curName =
+    frames[0]!.groupName?.trim() || inferAnimationGroupName(frames[0]!.name);
+  let curStart = 0;
+
+  for (let i = 1; i <= frames.length; i += 1) {
+    const nextName =
+      i < frames.length
+        ? frames[i]!.groupName?.trim() || inferAnimationGroupName(frames[i]!.name)
+        : null;
+    if (nextName === null || nextName !== curName) {
+      const existingCount = ranges.filter((r) => r.name === curName).length;
+      const uniqueName =
+        existingCount > 0 ? `${curName}_${existingCount + 1}` : curName;
+      ranges.push({
+        id: `anim-${curStart}-${i - 1}`,
+        name: uniqueName,
+        startFrame: curStart,
+        endFrame: i - 1,
+        fps: defaultFps,
+      });
+      if (nextName !== null) {
+        curName = nextName;
+        curStart = i;
+      }
+    }
+  }
+
+  return ranges;
 }

@@ -15,6 +15,7 @@ import { Slider } from "@/components/ui/slider";
 import {
   renderSpriteSheetToCanvas,
   type ComputedSpriteSheetLayout,
+  type SpriteAnimationRange,
   type SpriteSheetConfig,
 } from "@/lib/media/spriteSheet";
 import type { SpriteFrameItem } from "../hooks/useSpriteSheet";
@@ -25,6 +26,7 @@ export interface SpriteSheetCanvasStageProps {
   config: SpriteSheetConfig;
   selectedFrameId: string | null;
   swapSourceIndex: number | null;
+  activeAnimation?: SpriteAnimationRange | null;
   onTileSwapAction: (index: number) => void;
   onSelectFrame: (id: string) => void;
 }
@@ -35,6 +37,7 @@ export function SpriteSheetCanvasStage({
   config,
   selectedFrameId,
   swapSourceIndex,
+  activeAnimation = null,
   onTileSwapAction,
   onSelectFrame,
 }: SpriteSheetCanvasStageProps) {
@@ -103,17 +106,27 @@ export function SpriteSheetCanvasStage({
     }
   }, [frames, layout, config.pixelated, config.backgroundHex, showBorders, showCoords, selectedFrameId, swapSourceIndex]);
 
+  const rangeStart = activeAnimation
+    ? Math.max(0, Math.min(Math.max(0, frames.length - 1), activeAnimation.startFrame))
+    : 0;
+  const rangeEnd = activeAnimation
+    ? Math.max(rangeStart, Math.min(Math.max(0, frames.length - 1), activeAnimation.endFrame))
+    : Math.max(0, frames.length - 1);
+  const rangeLen = frames.length > 0 ? Math.max(1, rangeEnd - rangeStart + 1) : 1;
+  const effectiveFps = activeAnimation?.fps ?? fps;
+
   // Animation loop interval synced cleanly without mutating state synchronously
   React.useEffect(() => {
-    if (!isPlaying || frames.length <= 1) return;
-    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, fps)));
+    if (!isPlaying || rangeLen <= 1) return;
+    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, effectiveFps)));
     const timer = window.setInterval(() => {
-      setAnimIndex((prev) => (prev + 1) % Math.max(1, frames.length));
+      setAnimIndex((prev) => (prev + 1) % rangeLen);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isPlaying, fps, frames.length]);
+  }, [isPlaying, effectiveFps, rangeLen]);
 
-  const safeAnimIndex = frames.length > 0 ? animIndex % frames.length : 0;
+  const safeAnimIndex =
+    frames.length > 0 ? rangeStart + (animIndex % rangeLen) : 0;
 
   React.useEffect(() => {
     const canvas = animCanvasRef.current;
@@ -282,9 +295,16 @@ export function SpriteSheetCanvasStage({
           </div>
 
           <div className="space-y-1">
-            <p className="text-sm font-semibold text-foreground">Animation Loop Preview</p>
+            <p className="text-sm font-semibold text-foreground">
+              Animation Loop Preview
+              {activeAnimation ? (
+                <span className="ml-2 font-mono text-xs text-primary">
+                  ({activeAnimation.name})
+                </span>
+              ) : null}
+            </p>
             <p className="font-mono text-xs text-muted-foreground">
-              Frame #{safeAnimIndex + 1} / {frames.length} • {fps} fps
+              Frame #{safeAnimIndex + 1} / {frames.length} • {effectiveFps} fps
             </p>
             <div className="flex items-center gap-1.5 pt-1">
               <Button
@@ -306,7 +326,7 @@ export function SpriteSheetCanvasStage({
                 variant="ghost"
                 onClick={() => {
                   setIsPlaying(false);
-                  setAnimIndex((p) => (p - 1 + frames.length) % frames.length);
+                  setAnimIndex((p) => (p - 1 + rangeLen) % rangeLen);
                 }}
                 aria-label="Previous animation frame"
               >
@@ -318,7 +338,7 @@ export function SpriteSheetCanvasStage({
                 variant="ghost"
                 onClick={() => {
                   setIsPlaying(false);
-                  setAnimIndex((p) => (p + 1) % frames.length);
+                  setAnimIndex((p) => (p + 1) % rangeLen);
                 }}
                 aria-label="Next animation frame"
               >

@@ -35,8 +35,12 @@ export interface AutoSpriteLiveFrame {
 
 export interface AutoSpriteSheetBridge {
   onClearSheet?: () => void;
-  onSyncFrame?: (frame: { name: string; blob: Blob }) => Promise<void> | void;
-  onFinalizeSerial?: (frames: ReadonlyArray<{ name: string }>) => void;
+  onSyncFrame?: (frame: {
+    name: string;
+    blob: Blob;
+    groupName?: string;
+  }) => Promise<void> | void;
+  onFinalizeSerial?: (frames: ReadonlyArray<{ name: string; groupName?: string }>) => void;
   onFramesGenerated: (
     frames: ReadonlyArray<{ name: string; blob: Blob }>
   ) => Promise<void>;
@@ -212,6 +216,22 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     [getLiveRegistry]
   );
 
+  const setTrimRange = React.useCallback(
+    (startSec: number, endSec: number) => {
+      const dur = videoMeta?.durationSec ?? endSec;
+      const safeStart = Math.max(0, Math.min(dur, Number(startSec.toFixed(2))));
+      const safeEnd = Math.max(safeStart, Math.min(dur, Number(endSec.toFixed(2))));
+      const isFull = safeStart <= 0.01 && Math.abs(safeEnd - dur) <= 0.04;
+      setConfig((prev) => ({
+        ...prev,
+        portionMode: isFull ? "full" : "custom",
+        startSec: safeStart,
+        endSec: safeEnd,
+      }));
+    },
+    [videoMeta?.durationSec]
+  );
+
   const runPipeline = React.useCallback(async () => {
     if (!videoMeta) return;
     abortControllerRef.current?.abort();
@@ -220,7 +240,9 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     setErrorMessage(null);
     getLiveRegistry().revokeAll();
     setLiveFrames([]);
-    onClearSheet?.();
+    if (!config.appendToExisting) {
+      onClearSheet?.();
+    }
 
     try {
       const caps = await probeCapabilities();
@@ -243,7 +265,9 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
       }
 
       if (onSyncFrame) {
-        onFinalizeSerial?.(frames);
+        const clipName =
+          config.filenamePrefix.trim().replace(/\s+/g, "_") || "sprite_frame";
+        onFinalizeSerial?.(frames.map((f) => ({ name: f.name, groupName: clipName })));
       } else {
         await onFramesGenerated(frames);
       }
@@ -342,6 +366,7 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     config,
     updateConfig,
     updateTransform,
+    setTrimRange,
     videoMeta,
     currentTimestampSec,
     setCurrentTimestampSec,

@@ -100,10 +100,11 @@ export function SpriteSettingsPanel({
                 value={config.columns}
                 onChange={(e) => {
                   const cols = Math.max(1, Math.min(64, Number(e.target.value) || 1));
+                  const minNeeded = frameCount > 0 ? Math.max(1, Math.ceil(frameCount / cols)) : 1;
                   onUpdateConfig({
                     columns: cols,
                     ...(config.layoutMode === "fixed-grid" && frameCount > 0
-                      ? { rows: Math.max(1, Math.ceil(frameCount / cols)) }
+                      ? { rows: Math.max(config.rows, minNeeded) }
                       : {}),
                   });
                 }}
@@ -311,6 +312,19 @@ export function SpriteSettingsPanel({
 
         {/* Pixel Crispness & Auto-Trim Transparent Margins */}
         <div className="space-y-2 border-t border-border pt-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <Label htmlFor="align-animations-row-toggle">Start Each Clip on New Row</Label>
+              <p className="text-[10px] text-muted-foreground">
+                Keep each animation batch on dedicated row(s)
+              </p>
+            </div>
+            <Switch
+              id="align-animations-row-toggle"
+              checked={Boolean(config.alignAnimationsToNewRows)}
+              onCheckedChange={(v) => onUpdateConfig({ alignAnimationsToNewRows: v })}
+            />
+          </div>
           <div className="flex items-center justify-between">
             <Label htmlFor="trim-transparent-toggle">Trim Transparent Margins</Label>
             <Switch

@@ -8,11 +8,14 @@ import {
   buildSpriteSheetFilename,
   computeSpriteSheetLayout,
   DEFAULT_SPRITE_SHEET_CONFIG,
+  deriveAnimationRangesFromFrames,
   detectOpaqueBounds,
   exportSpriteSheetImage,
   generateSpriteAtlasJson,
   generateSpriteCss,
-  sortItemsByFilenameSerial,
+  inferAnimationGroupName,
+  sortItemsByBatchAndSerial,
+  type SpriteAnimationRange,
   type SpriteDrawableItem,
   type SpriteSheetConfig,
 } from "@/lib/media/spriteSheet";
@@ -96,6 +99,10 @@ export function useSpriteSheet() {
     DEFAULT_SPRITE_SHEET_CONFIG
   );
   const [frames, setFrames] = React.useState<SpriteFrameItem[]>([]);
+  const [customAnimations, setCustomAnimations] = React.useState<{
+    signature: string;
+    ranges: SpriteAnimationRange[];
+  } | null>(null);
   const [selectedFrameId, setSelectedFrameId] = React.useState<string | null>(null);
   const [swapSourceIndex, setSwapSourceIndex] = React.useState<number | null>(null);
   const [rejections, setRejections] = React.useState<ValidationRejection[]>([]);
@@ -104,6 +111,11 @@ export function useSpriteSheet() {
   const [serialSortNotice, setSerialSortNotice] = React.useState<string | null>(null);
 
   const registryRef = React.useRef<ObjectUrlRegistry | null>(null);
+  const framesRef = React.useRef<SpriteFrameItem[]>([]);
+
+  React.useEffect(() => {
+    framesRef.current = frames;
+  }, [frames]);
 
   const getRegistry = React.useCallback((): ObjectUrlRegistry => {
     if (!registryRef.current) {
@@ -119,15 +131,31 @@ export function useSpriteSheet() {
     };
   }, [getRegistry]);
 
+  const frameSignature = React.useMemo(
+    () => frames.map((f) => `${f.id}:${f.groupName ?? ""}`).join("|"),
+    [frames]
+  );
+
+  const animations = React.useMemo(() => {
+    if (customAnimations && customAnimations.signature === frameSignature) {
+      return customAnimations.ranges;
+    }
+    return deriveAnimationRangesFromFrames(frames);
+  }, [customAnimations, frameSignature, frames]);
+
   const updateConfig = React.useCallback((patch: Partial<SpriteSheetConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const addImageFiles = React.useCallback(
-    async (files: File[]) => {
+    async (
+      files: File[],
+      options?: { groupName?: string; replace?: boolean }
+    ) => {
       const registry = getRegistry();
       const added: SpriteFrameItem[] = [];
       const rejected: ValidationRejection[] = [];
+      const explicitGroup = options?.groupName?.trim();
 
       for (const file of files) {
         const validation = await validateMediaFile(file, ["image"]);
@@ -146,6 +174,9 @@ export function useSpriteSheet() {
             registry
           );
           item.file = file;
+          if (explicitGroup) {
+            item.groupName = explicitGroup;
+          }
           added.push(item);
         } catch {
           rejected.push({
@@ -161,14 +192,26 @@ export function useSpriteSheet() {
       }
 
       if (added.length > 0) {
-        const arranged = sortItemsByFilenameSerial(added, (f) => f.name);
-        setFrames((prev) => [...prev, ...arranged.items]);
-        setSelectedFrameId((prev) => prev ?? arranged.items[0]?.id ?? null);
-        if (arranged.sortedBySerial && added.length > 1) {
+        if (options?.replace) {
+          for (const old of framesRef.current) registry.revoke(old.objectUrl);
+        }
+        const combined = options?.replace ? added : [...framesRef.current, ...added];
+        const arranged = sortItemsByBatchAndSerial(
+          combined,
+          (f) => f.name,
+          (f) => f.groupName
+        );
+        framesRef.current = arranged.items;
+        setFrames(arranged.items);
+
+        setSelectedFrameId((prev) => prev ?? arranged.items[0]?.id ?? added[0]?.id ?? null);
+        if (arranged.sortedBySerial && (arranged.items.length > 1 || added.length > 1)) {
           setSerialSortNotice(
-            `Auto-arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
+            arranged.groupCount > 1
+              ? `Auto-arranged ${arranged.serialCount} frames across ${arranged.groupCount} animation batches.`
+              : `Auto-arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
           );
-        } else {
+        } else if (options?.replace) {
           setSerialSortNotice(null);
         }
       }
@@ -180,13 +223,22 @@ export function useSpriteSheet() {
   );
 
   const importBlobs = React.useCallback(
-    async (blobs: ReadonlyArray<{ name: string; blob: Blob }>, replace = true) => {
+    async (
+      blobs: ReadonlyArray<{ name: string; blob: Blob; groupName?: string }>,
+      replace = true
+    ) => {
       if (blobs.length === 0) return;
       const registry = getRegistry();
-      const arranged = sortItemsByFilenameSerial(blobs, (b) => b.name);
+      const arranged = sortItemsByBatchAndSerial(
+        blobs,
+        (b) => b.name,
+        (b) => b.groupName
+      );
       const decoded: SpriteFrameItem[] = [];
       for (const entry of arranged.items) {
         const item = await decodeBlobToSpriteItem(entry.blob, entry.name, registry);
+        item.groupName =
+          entry.groupName?.trim() || inferAnimationGroupName(entry.name);
         decoded.push(item);
       }
       setFrames((prev) => {
@@ -194,9 +246,14 @@ export function useSpriteSheet() {
           for (const old of prev) registry.revoke(old.objectUrl);
           return decoded;
         }
-        return [...prev, ...decoded];
+        const merged = sortItemsByBatchAndSerial(
+          [...prev, ...decoded],
+          (f) => f.name,
+          (f) => f.groupName
+        );
+        return merged.items;
       });
-      setSelectedFrameId(decoded[0]?.id ?? null);
+      setSelectedFrameId((cur) => (replace ? decoded[0]?.id ?? null : cur ?? decoded[0]?.id ?? null));
       if (arranged.sortedBySerial) {
         setSerialSortNotice(
           `Auto-arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
@@ -207,9 +264,11 @@ export function useSpriteSheet() {
   );
 
   const upsertFrameBlob = React.useCallback(
-    async (entry: { name: string; blob: Blob }) => {
+    async (entry: { name: string; blob: Blob; groupName?: string }) => {
       const registry = getRegistry();
       const item = await decodeBlobToSpriteItem(entry.blob, entry.name, registry);
+      item.groupName =
+        entry.groupName?.trim() || inferAnimationGroupName(entry.name);
 
       setFrames((prev) => {
         const existingIndex = prev.findIndex((f) => f.name === entry.name);
@@ -222,7 +281,12 @@ export function useSpriteSheet() {
         } else {
           merged = [...prev, item];
         }
-        return sortItemsByFilenameSerial(merged, (f) => f.name).items;
+        const sorted = sortItemsByBatchAndSerial(
+          merged,
+          (f) => f.name,
+          (f) => f.groupName
+        ).items;
+        return sorted;
       });
 
       setSelectedFrameId((cur) => cur ?? item.id);
@@ -231,8 +295,12 @@ export function useSpriteSheet() {
   );
 
   const markAutoSerialSorted = React.useCallback(
-    (entries: ReadonlyArray<{ name: string }>) => {
-      const arranged = sortItemsByFilenameSerial(entries, (f) => f.name);
+    (entries: ReadonlyArray<{ name: string; groupName?: string }>) => {
+      const arranged = sortItemsByBatchAndSerial(
+        entries,
+        (f) => f.name,
+        (f) => f.groupName
+      );
       if (arranged.sortedBySerial && arranged.items.length > 1) {
         setSerialSortNotice(
           `Auto-arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
@@ -363,10 +431,16 @@ export function useSpriteSheet() {
 
   const sortFramesBySerial = React.useCallback(() => {
     setFrames((prev) => {
-      const arranged = sortItemsByFilenameSerial(prev, (f) => f.name);
+      const arranged = sortItemsByBatchAndSerial(
+        prev,
+        (f) => f.name,
+        (f) => f.groupName
+      );
       if (arranged.sortedBySerial) {
         setSerialSortNotice(
-          `Arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
+          arranged.groupCount > 1
+            ? `Arranged ${arranged.serialCount} frames across ${arranged.groupCount} animation batches.`
+            : `Arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
         );
       } else {
         setSerialSortNotice("No filename serial numbers found — kept current order.");
@@ -378,16 +452,77 @@ export function useSpriteSheet() {
 
   const clearFrames = React.useCallback(() => {
     getRegistry().revokeAll();
+    framesRef.current = [];
     setFrames([]);
+    setCustomAnimations(null);
     setSelectedFrameId(null);
     setSwapSourceIndex(null);
     setSerialSortNotice(null);
   }, [getRegistry]);
 
+  const addAnimationRange = React.useCallback(() => {
+    if (frames.length === 0) return;
+    const base =
+      customAnimations && customAnimations.signature === frameSignature
+        ? customAnimations.ranges
+        : deriveAnimationRangesFromFrames(frames);
+    setCustomAnimations({
+      signature: frameSignature,
+      ranges: [
+        ...base,
+        {
+          id: `anim-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: `anim_${base.length + 1}`,
+          startFrame: 0,
+          endFrame: frames.length - 1,
+          fps: 12,
+        },
+      ],
+    });
+  }, [frames, customAnimations, frameSignature]);
+
+  const updateAnimationRange = React.useCallback(
+    (id: string, patch: Partial<SpriteAnimationRange>) => {
+      const base =
+        customAnimations && customAnimations.signature === frameSignature
+          ? customAnimations.ranges
+          : deriveAnimationRangesFromFrames(frames);
+      setCustomAnimations({
+        signature: frameSignature,
+        ranges: base.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+      });
+    },
+    [frames, customAnimations, frameSignature]
+  );
+
+  const removeAnimationRange = React.useCallback(
+    (id: string) => {
+      const base =
+        customAnimations && customAnimations.signature === frameSignature
+          ? customAnimations.ranges
+          : deriveAnimationRangesFromFrames(frames);
+      setCustomAnimations({
+        signature: frameSignature,
+        ranges: base.filter((a) => a.id !== id),
+      });
+    },
+    [frames, customAnimations, frameSignature]
+  );
+
+  const resetAnimationRangesFromBatches = React.useCallback(() => {
+    setCustomAnimations(null);
+  }, []);
+
   const layout = React.useMemo(
     () => computeSpriteSheetLayout(frames, config),
     [frames, config]
   );
+
+  const atlasJsonPreview = React.useMemo(() => {
+    if (frames.length === 0) return "";
+    const sheetFile = buildSpriteSheetFilename(sheetName, config.outputFormat);
+    return generateSpriteAtlasJson(layout, sheetFile, animations);
+  }, [frames.length, layout, sheetName, config.outputFormat, animations]);
 
   const downloadSheetImage = React.useCallback(async () => {
     if (frames.length === 0) return;
@@ -404,12 +539,12 @@ export function useSpriteSheet() {
   const downloadAtlasJson = React.useCallback(() => {
     if (frames.length === 0) return;
     const sheetFile = buildSpriteSheetFilename(sheetName, config.outputFormat);
-    const json = generateSpriteAtlasJson(layout, sheetFile);
+    const json = generateSpriteAtlasJson(layout, sheetFile, animations);
     triggerDownload(
       new Blob([json], { type: "application/json" }),
       `${sheetName.trim() || "sprite-sheet"}.json`
     );
-  }, [frames.length, layout, sheetName, config.outputFormat]);
+  }, [frames.length, layout, sheetName, config.outputFormat, animations]);
 
   const downloadCssMap = React.useCallback(() => {
     if (frames.length === 0) return;
@@ -428,7 +563,7 @@ export function useSpriteSheet() {
       const encoded = await exportSpriteSheetImage(frames, layout, config);
       const cleanStem = sheetName.trim() || "sprite-sheet";
       const sheetFile = buildSpriteSheetFilename(cleanStem, config.outputFormat);
-      const atlasJson = generateSpriteAtlasJson(layout, sheetFile);
+      const atlasJson = generateSpriteAtlasJson(layout, sheetFile, animations);
       const cssMap = generateSpriteCss(layout, sheetFile);
 
       const zipBlob = await createStreamingZip([
@@ -448,12 +583,18 @@ export function useSpriteSheet() {
     } finally {
       setIsExporting(false);
     }
-  }, [frames, layout, config, sheetName]);
+  }, [frames, layout, config, sheetName, animations]);
 
   return {
     config,
     updateConfig,
     frames,
+    animations,
+    addAnimationRange,
+    updateAnimationRange,
+    removeAnimationRange,
+    resetAnimationRangesFromBatches,
+    atlasJsonPreview,
     layout,
     sheetName,
     setSheetName,

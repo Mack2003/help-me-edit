@@ -6,10 +6,13 @@ import {
 import {
   computeSpriteSheetLayout,
   DEFAULT_SPRITE_SHEET_CONFIG,
+  deriveAnimationRangesFromFrames,
   detectOpaqueBounds,
   extractFilenameSerial,
   generateSpriteAtlasJson,
   generateSpriteCss,
+  inferAnimationGroupName,
+  sortItemsByBatchAndSerial,
   sortItemsByFilenameSerial,
 } from "./spriteSheet";
 
@@ -218,5 +221,82 @@ describe("Filename Serial Detection & Auto-Ordering", () => {
     );
     expect(arranged.sortedBySerial).toBe(true);
     expect(arranged.items.map((x) => x.name)).toEqual([f1, f12]);
+  });
+
+  it("keeps multi-batch character animations separated by clip (walk 1..24 then idle 1..40), aligns rows, and exports JSON animation ranges", () => {
+    expect(inferAnimationGroupName("walk_0012.png")).toBe("walk");
+    expect(inferAnimationGroupName("hero-idle-040.png")).toBe("hero-idle");
+
+    // Deliberately shuffled batch B frames before/between batch A frames with explicit batch names
+    const batchA = Array.from({ length: 24 }, (_, idx) => {
+      const n = 24 - idx;
+      return {
+        id: `a-${n}`,
+        name: `attack_${String(n).padStart(2, "0")}.png`,
+        groupName: "attack",
+        width: 32,
+        height: 32,
+      };
+    });
+    const batchB = Array.from({ length: 40 }, (_, idx) => {
+      const n = 40 - idx;
+      return {
+        id: `b-${n}`,
+        name: `idle_${String(n).padStart(2, "0")}.png`,
+        groupName: "idle",
+        width: 32,
+        height: 32,
+      };
+    });
+
+    const sorted = sortItemsByBatchAndSerial(
+      [...batchA, ...batchB],
+      (f) => f.name,
+      (f) => f.groupName
+    );
+    expect(sorted.groupCount).toBe(2);
+    expect(sorted.items[0]!.name).toBe("attack_01.png");
+    expect(sorted.items[23]!.name).toBe("attack_24.png");
+    expect(sorted.items[24]!.name).toBe("idle_01.png");
+    expect(sorted.items[63]!.name).toBe("idle_40.png");
+
+    // Columns=8 -> attack (24) takes 3 full rows (0..2), idle (40) starts row 3 and takes 5 full rows (3..7)
+    const layout = computeSpriteSheetLayout(sorted.items, {
+      ...DEFAULT_SPRITE_SHEET_CONFIG,
+      layoutMode: "fixed-grid",
+      columns: 8,
+      rows: 8,
+      alignAnimationsToNewRows: true,
+    });
+    expect(layout.rows).toBe(8);
+    expect(layout.placements[24]!.col).toBe(0);
+    expect(layout.placements[24]!.row).toBe(3);
+
+    const ranges = deriveAnimationRangesFromFrames(sorted.items, 12);
+    expect(ranges).toHaveLength(2);
+    expect(ranges[0]).toMatchObject({ name: "attack", startFrame: 0, endFrame: 23 });
+    expect(ranges[1]).toMatchObject({ name: "idle", startFrame: 24, endFrame: 63 });
+
+    const atlas = JSON.parse(generateSpriteAtlasJson(layout, "hero.png", ranges));
+    expect(atlas.animations.attack).toMatchObject({
+      startFrame: 0,
+      endFrame: 23,
+      firstFrame: 1,
+      lastFrame: 24,
+      frameCount: 24,
+      rowStart: 0,
+      rowEnd: 2,
+      fps: 12,
+    });
+    expect(atlas.animations.idle).toMatchObject({
+      startFrame: 24,
+      endFrame: 63,
+      firstFrame: 25,
+      lastFrame: 64,
+      frameCount: 40,
+      rowStart: 3,
+      rowEnd: 7,
+      fps: 12,
+    });
   });
 });

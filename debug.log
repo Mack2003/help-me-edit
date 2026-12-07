@@ -8,3 +8,27 @@
 [1207/204140.889:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
 [1207/204140.891:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
 [1207/204140.891:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1208/002236.467:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002241.483:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002251.498:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002306.228:WARNING:services\audio\sync_reader.cc:168] ASR: No room in socket buffer.: The pipe is being closed. (0xE8)
+[1208/002311.512:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002403.924:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002436.607:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002806.450:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002811.456:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002813.295:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1208/002813.298:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1208/002813.298:ERROR:gpu\command_buffer\service\shared_image\shared_image_manager.cc:401] SharedImageManager::ProduceMemory: Trying to Produce a Memory representation from a non-existent mailbox.
+[1208/002821.464:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002841.477:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/002934.427:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003003.968:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003025.507:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003030.524:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003040.538:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003100.557:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003236.114:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003241.133:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003251.153:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1208/003311.173:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.

@@ -172,6 +172,11 @@ export function SpriteFrameTray({
               <span className="absolute left-1.5 top-1.5 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
                 #{index + 1}
               </span>
+              {frame.groupName ? (
+                <span className="absolute left-1.5 bottom-[72px] max-w-[78%] truncate rounded bg-teal-950/85 px-1.5 py-0.5 font-mono text-[9px] font-medium text-teal-200 border border-teal-400/35">
+                  {frame.groupName}
+                </span>
+              ) : null}
 
               <button
                 type="button"

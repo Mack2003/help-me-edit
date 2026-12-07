@@ -35,6 +35,11 @@ export interface VideoCropPreviewProps {
   targetGeometry: ComputedFrameGeometry | null;
   currentTimestampSec: number;
   disabled: boolean;
+  trimRange?: {
+    startSec: number;
+    endSec: number;
+    onChangeRange: (startSec: number, endSec: number) => void;
+  };
   onSeekTimestamp: (sec: number) => void;
   onUpdateTransform: (patch: Partial<FrameTransformConfig>) => void;
   onGrabCurrentFrame?: () => void;
@@ -51,6 +56,7 @@ export function VideoCropPreview({
   targetGeometry,
   currentTimestampSec,
   disabled,
+  trimRange,
   onSeekTimestamp,
   onUpdateTransform,
   onGrabCurrentFrame,
@@ -290,20 +296,100 @@ export function VideoCropPreview({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-3">
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0.01, videoMeta.durationSec)}
-            step={Math.min(0.05, stepSec)}
-            value={Math.min(currentTimestampSec, videoMeta.durationSec)}
-            onChange={(e) => seekTo(Number(e.target.value))}
-            aria-label="Video frame scrubber"
-            className="h-1.5 w-full cursor-pointer accent-primary"
-          />
-          <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-            {currentTimestampSec.toFixed(2)}s / {videoMeta.durationSec.toFixed(2)}s
-          </span>
+        <div className="space-y-1.5">
+          {trimRange && videoMeta.durationSec > 0 ? (
+            <div className="relative h-2 w-full overflow-hidden rounded-full bg-surface">
+              <div
+                className="absolute inset-y-0 rounded-full bg-primary/45 border border-primary/70"
+                style={{
+                  left: `${Math.max(0, Math.min(100, (trimRange.startSec / videoMeta.durationSec) * 100))}%`,
+                  width: `${Math.max(
+                    1,
+                    Math.min(
+                      100,
+                      ((Math.max(trimRange.startSec, trimRange.endSec) - trimRange.startSec) /
+                        videoMeta.durationSec) *
+                        100
+                    )
+                  )}%`,
+                }}
+                aria-label="Selected video trim portion"
+              />
+            </div>
+          ) : null}
+
+          <div className="flex items-center gap-3">
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0.01, videoMeta.durationSec)}
+              step={Math.min(0.05, stepSec)}
+              value={Math.min(currentTimestampSec, videoMeta.durationSec)}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              aria-label="Video frame scrubber"
+              className="h-1.5 w-full cursor-pointer accent-primary"
+            />
+            <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+              {currentTimestampSec.toFixed(2)}s / {videoMeta.durationSec.toFixed(2)}s
+            </span>
+          </div>
+
+          {trimRange ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled}
+                  onClick={() => {
+                    const nextStart = Number(currentTimestampSec.toFixed(2));
+                    const nextEnd = Math.max(
+                      Number((nextStart + 0.05).toFixed(2)),
+                      trimRange.endSec
+                    );
+                    trimRange.onChangeRange(
+                      nextStart,
+                      Math.min(Number(videoMeta.durationSec.toFixed(2)), nextEnd)
+                    );
+                  }}
+                >
+                  Mark Start ({currentTimestampSec.toFixed(2)}s)
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled}
+                  onClick={() => {
+                    const nextEnd = Number(currentTimestampSec.toFixed(2));
+                    const nextStart = Math.min(
+                      trimRange.startSec,
+                      Math.max(0, Number((nextEnd - 0.05).toFixed(2)))
+                    );
+                    trimRange.onChangeRange(nextStart, Math.max(0.05, nextEnd));
+                  }}
+                >
+                  Mark End ({currentTimestampSec.toFixed(2)}s)
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={disabled}
+                  onClick={() =>
+                    trimRange.onChangeRange(0, Number(videoMeta.durationSec.toFixed(2)))
+                  }
+                >
+                  Full Video
+                </Button>
+              </div>
+              <Badge variant="neutral" className="font-mono text-[10px]">
+                Portion: {trimRange.startSec.toFixed(2)}s – {trimRange.endSec.toFixed(2)}s (
+                {Math.max(0, trimRange.endSec - trimRange.startSec).toFixed(2)}s)
+              </Badge>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

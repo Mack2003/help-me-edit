@@ -4,6 +4,15 @@ All notable architectural, documentation, and application changes are recorded h
 
 ---
 
+## [Fixed Video Portion Selection, Multi-Batch Animations & JSON Frame Ranges] - 2026-12-07
+
+### Added & Changed
+- **Fixed Video Portion Selector in Auto Sprite Sheet (`VideoCropPreview.tsx`, `AutoSpritePipelinePanel.tsx`, `useAutoSpriteSheet.ts`):** Added visual timeline portion bar, `Mark Start` / `Mark End` / `Full Video` buttons right below the video scrubber, a `Fixed Duration Portion Window` mode (`0.5s`, `1.0s`, `1.5s`, `2.0s`, custom seconds + playhead anchor & start slider), and `Append Clip to Sheet` support so specific video segments extract cleanly into named animation clips.
+- **Multi-Batch Animation Grouping & Row Alignment (`src/lib/media/spriteSheet.ts`, `useSpriteSheet.ts`, `SpriteSettingsPanel.tsx`, `SpriteFrameTray.tsx`):** Added `inferAnimationGroupName`, `sortItemsByBatchAndSerial` (preventing cross-animation interleaving across batches like `namesA 1–24` and `namesB 1–40`), `alignAnimationsToNewRows` ("Start Each Clip on New Row"), batch clip naming/appending controls, and per-tile animation batch badges.
+- **Editable JSON Animation Ranges & Preview Loop (`SpriteAnimationRangesPanel.tsx`, `SpriteSheetCanvasStage.tsx`):** Extended `generateSpriteAtlasJson` with full `animations` metadata (`startFrame`, `endFrame`, `firstFrame`, `lastFrame`, `frameCount`, `rowStart`, `rowEnd`, `fps`, `frameKeys`), interactive range editing, live JSON preview + copy, and clip-isolated FPS loop playback.
+
+---
+
 ## [Brand Name (Help me EDIT), Icon & Favicon Suite + Sprite Sheet Clean Header] - 2026-12-07
 
 ### Added & Changed

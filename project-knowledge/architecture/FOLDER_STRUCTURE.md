@@ -55,7 +55,7 @@ src/
 │   │   ├── services/             # frameExtractorEngine.ts
 │   │   └── types.ts
 │   ├── sprite-sheet/
-│   │   ├── components/           # SpriteSheetStudio, SpriteFrameTray, SpriteSheetCanvasStage, SpriteSettingsPanel, AutoSpritePipelinePanel, AutoSpriteLiveProgress, SpriteSheetLoader
+│   │   ├── components/           # SpriteSheetStudio, SpriteFrameTray, SpriteAnimationRangesPanel, SpriteSheetCanvasStage, SpriteSettingsPanel, AutoSpritePipelinePanel, AutoSpriteLiveProgress, SpriteSheetLoader
 │   │   ├── hooks/                # useSpriteSheet.ts, useAutoSpriteSheet.ts
 │   │   └── services/             # autoSpritePipeline.ts
 │   └── batch-processing/

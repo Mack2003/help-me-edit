@@ -12,16 +12,21 @@ import type {
 import { ImageProcessingEngine } from "@/features/images/services/imageEngine";
 import { DEFAULT_IMAGE_OPTIONS } from "@/features/images/types";
 
+export type AutoSpritePortionMode = "full" | "custom" | "fixed-window";
+
 export interface AutoSpriteConfig {
   // Step 1: Frame Size & Crop Geometry (Square 1:1 by default for sprites)
   transform: FrameTransformConfig;
 
-  // Step 2: Frame Extraction Cadence & Uniform Naming
+  // Step 2: Video Portion Selection, Extraction Cadence & Uniform Naming
+  portionMode?: AutoSpritePortionMode;
+  fixedWindowSec?: number;
   framesPerSecond: number;
   startSec: number;
   endSec: number;
   maxFramesLimit: number;
   filenamePrefix: string;
+  appendToExisting?: boolean;
 
   // Step 3: Background Removal
   removeBackground: boolean;
@@ -36,11 +41,14 @@ export const DEFAULT_AUTO_SPRITE_CONFIG: AutoSpriteConfig = {
     focusY: 0.5,
     padColor: "transparent",
   },
+  portionMode: "full",
+  fixedWindowSec: 1.0,
   framesPerSecond: 4,
   startSec: 0,
   endSec: 0,
   maxFramesLimit: 24,
   filenamePrefix: "sprite_frame",
+  appendToExisting: false,
   removeBackground: true,
 };
 
@@ -79,7 +87,11 @@ export interface AutoSpriteFrameEvent {
 export interface AutoSpritePipelineCallbacks {
   onProgress: (state: AutoSpriteProgressState) => void;
   onFrameEvent?: (event: AutoSpriteFrameEvent) => void;
-  onSheetFrameSynced?: (frame: { name: string; blob: Blob }) => Promise<void> | void;
+  onSheetFrameSynced?: (frame: {
+    name: string;
+    blob: Blob;
+    groupName?: string;
+  }) => Promise<void> | void;
 }
 
 /**
@@ -126,9 +138,16 @@ export async function runAutoSpritePipeline(
     throw new DOMException("Pipeline aborted", "AbortError");
   }
 
+  const clipGroupName =
+    config.filenamePrefix.trim().replace(/\s+/g, "_") || "sprite_frame";
+
   // Serialize incremental Sprite Sheet frame syncs in strict arrival order
   let syncChain = Promise.resolve();
-  const enqueueSheetSync = (frame: { name: string; blob: Blob }) => {
+  const enqueueSheetSync = (frame: {
+    name: string;
+    blob: Blob;
+    groupName?: string;
+  }) => {
     if (!onSheetFrameSynced) return;
     syncChain = syncChain.then(async () => {
       if (!signal.aborted) {
@@ -178,7 +197,7 @@ export async function runAutoSpritePipeline(
           progress: config.removeBackground ? 0 : 100,
           rawBlob: raw.blob,
         });
-        enqueueSheetSync({ name: uniformName, blob: raw.blob });
+        enqueueSheetSync({ name: uniformName, blob: raw.blob, groupName: clipGroupName });
       },
       onProgress: (done, total, pct, msg) => {
         const mappedPct = config.removeBackground
@@ -315,6 +334,7 @@ export async function runAutoSpritePipeline(
     await onSheetFrameSynced?.({
       name: entry.name,
       blob: transparentBlob,
+      groupName: clipGroupName,
     });
   }
 

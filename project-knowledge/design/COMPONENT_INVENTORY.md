@@ -35,7 +35,7 @@
 | `audio-extractor` | `VideoAudioExtractorStudio`, `VideoAudioSettingsPanel`, `VideoAudioExtractorLoader` | **Implemented (Composable Video Audio Extractor)** |
 | `videos` | `VideoStudio`, `VideoSettingsPanel`, `VideoEligibilityCard`, `VideoStudioLoader`, `VideoBgMaskStudio` (`src/features/videos/background-removal/components/VideoBgMaskStudio.tsx`) | **Implemented (Phase 05 + BG Removal Rebuild)** |
 | `frame-extractor` | `FrameExtractorStudio`, `FrameSettingsPanel`, `FrameViewportPreview`, `ExtractedFramesGallery`, `FrameExtractorLoader` | **Implemented (Composable Frame Extractor)** |
-| `sprite-sheet` | `SpriteSheetStudio`, `SpriteFrameTray`, `SpriteSheetCanvasStage`, `SpriteSettingsPanel`, `AutoSpritePipelinePanel`, `AutoSpriteLiveProgress`, `SpriteSheetLoader` | **Implemented (Sprite Sheet Studio + Auto Video Pipeline)** |
+| `sprite-sheet` | `SpriteSheetStudio`, `SpriteFrameTray`, `SpriteAnimationRangesPanel`, `SpriteSheetCanvasStage`, `SpriteSettingsPanel`, `AutoSpritePipelinePanel`, `AutoSpriteLiveProgress`, `SpriteSheetLoader` | **Implemented (Sprite Sheet Studio + Multi-Batch Clips + Auto Video Pipeline)** |
 | `batch-processing` | `UnifiedBatchStudio`, `BatchSettingsPanel`, `UnifiedBatchStudioLoader` | **Implemented (Phase 06)** |
 
 ---

@@ -792,6 +792,72 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       "walk_0102.png",
     ]);
 
+    // Test multi-batch animation workflow: Batch A (namesA_1..3) + Batch B (namesB_1..3) + Animation JSON ranges
+    await page.getByRole("button", { name: /^Clear$/i }).click();
+    const makeBatchPaths = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, idx) => {
+        const fname = `${prefix}_${String(count - idx).padStart(2, "0")}.png`;
+        const dst = path.join(FIXTURE_DIR, fname);
+        fs.copyFileSync(spritePaths[idx % spritePaths.length]!, dst);
+        return dst;
+      });
+
+    await page.locator("#manual-batch-clip-name").fill("walk");
+    await page.locator('input[type="file"]').setInputFiles(makeBatchPaths("poseA", 3));
+    await expect(page.getByText("poseA_01.png")).toBeVisible();
+
+    await page.locator("#manual-batch-clip-name").fill("idle");
+    await page.locator('input[type="file"]').setInputFiles(makeBatchPaths("poseB", 3));
+    await expect(page.getByText("poseB_03.png")).toBeVisible();
+
+    await expect(
+      page.getByText(/Auto-arranged 6 frames across 2 animation batches/i)
+    ).toBeVisible();
+
+    const batchOrdered = await page
+      .getByLabel("Sprite frames tray")
+      .locator("p.truncate")
+      .allInnerTexts();
+    expect(batchOrdered).toEqual([
+      "poseA_01.png",
+      "poseA_02.png",
+      "poseA_03.png",
+      "poseB_01.png",
+      "poseB_02.png",
+      "poseB_03.png",
+    ]);
+
+    // Configure 4 columns + Start Each Clip on New Row -> 2 rows cleanly separated (walk r1, idle r2)
+    await page.locator("#sprite-layout-mode").selectOption("fixed-grid");
+    await page.locator("#sprite-columns").fill("4");
+    await page.locator("#align-animations-row-toggle").click();
+
+    await expect(page.getByLabel("Animation clips and JSON frame ranges")).toBeVisible();
+    const [jsonDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: /^JSON$/i }).click(),
+    ]);
+    const jsonText = fs.readFileSync((await jsonDownload.path())!, "utf-8");
+    const parsedAtlas = JSON.parse(jsonText);
+    expect(parsedAtlas.animations.walk).toMatchObject({
+      startFrame: 0,
+      endFrame: 2,
+      firstFrame: 1,
+      lastFrame: 3,
+      frameCount: 3,
+      rowStart: 0,
+      rowEnd: 0,
+    });
+    expect(parsedAtlas.animations.idle).toMatchObject({
+      startFrame: 3,
+      endFrame: 5,
+      firstFrame: 4,
+      lastFrame: 6,
+      frameCount: 3,
+      rowStart: 1,
+      rowEnd: 1,
+    });
+
     expect(errors).toEqual([]);
   });
 
@@ -812,6 +878,12 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
 
     await expect(page.getByText("synthetic.webm")).toBeVisible();
     await expect(page.getByText(/Crop → 120×120/i)).toBeVisible();
+
+    // Verify user can select a fixed portion window of the video
+    await page.locator("#auto-portion-mode").selectOption("fixed-window");
+    await expect(page.getByText("Fixed Window Length")).toBeVisible();
+    await page.getByRole("button", { name: /^0\.5s$/i }).click();
+    await expect(page.getByText(/Portion: 0\.00s – 0\.50s/i)).toBeVisible();
 
     await page.getByRole("button", { name: /^2x$/i }).click();
     await page
