@@ -241,18 +241,21 @@ export function useSpriteSheet() {
           entry.groupName?.trim() || inferAnimationGroupName(entry.name);
         decoded.push(item);
       }
-      setFrames((prev) => {
-        if (replace) {
-          for (const old of prev) registry.revoke(old.objectUrl);
-          return decoded;
-        }
+
+      if (replace) {
+        for (const old of framesRef.current) registry.revoke(old.objectUrl);
+        framesRef.current = decoded;
+        setFrames(decoded);
+      } else {
         const merged = sortItemsByBatchAndSerial(
-          [...prev, ...decoded],
+          [...framesRef.current, ...decoded],
           (f) => f.name,
           (f) => f.groupName
         );
-        return merged.items;
-      });
+        framesRef.current = merged.items;
+        setFrames(merged.items);
+      }
+
       setSelectedFrameId((cur) => (replace ? decoded[0]?.id ?? null : cur ?? decoded[0]?.id ?? null));
       if (arranged.sortedBySerial) {
         setSerialSortNotice(
@@ -270,25 +273,24 @@ export function useSpriteSheet() {
       item.groupName =
         entry.groupName?.trim() || inferAnimationGroupName(entry.name);
 
-      setFrames((prev) => {
-        const existingIndex = prev.findIndex((f) => f.name === entry.name);
-        let merged: SpriteFrameItem[];
-        if (existingIndex >= 0) {
-          const old = prev[existingIndex]!;
-          registry.revoke(old.objectUrl);
-          merged = [...prev];
-          merged[existingIndex] = item;
-        } else {
-          merged = [...prev, item];
-        }
-        const sorted = sortItemsByBatchAndSerial(
-          merged,
-          (f) => f.name,
-          (f) => f.groupName
-        ).items;
-        return sorted;
-      });
-
+      const prev = framesRef.current;
+      const existingIndex = prev.findIndex((f) => f.name === entry.name);
+      let merged: SpriteFrameItem[];
+      if (existingIndex >= 0) {
+        const old = prev[existingIndex]!;
+        registry.revoke(old.objectUrl);
+        merged = [...prev];
+        merged[existingIndex] = item;
+      } else {
+        merged = [...prev, item];
+      }
+      const sorted = sortItemsByBatchAndSerial(
+        merged,
+        (f) => f.name,
+        (f) => f.groupName
+      ).items;
+      framesRef.current = sorted;
+      setFrames(sorted);
       setSelectedFrameId((cur) => cur ?? item.id);
     },
     [getRegistry]
@@ -430,23 +432,22 @@ export function useSpriteSheet() {
   }, []);
 
   const sortFramesBySerial = React.useCallback(() => {
-    setFrames((prev) => {
-      const arranged = sortItemsByBatchAndSerial(
-        prev,
-        (f) => f.name,
-        (f) => f.groupName
+    const arranged = sortItemsByBatchAndSerial(
+      framesRef.current,
+      (f) => f.name,
+      (f) => f.groupName
+    );
+    framesRef.current = arranged.items;
+    setFrames(arranged.items);
+    if (arranged.sortedBySerial) {
+      setSerialSortNotice(
+        arranged.groupCount > 1
+          ? `Arranged ${arranged.serialCount} frames across ${arranged.groupCount} animation batches.`
+          : `Arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
       );
-      if (arranged.sortedBySerial) {
-        setSerialSortNotice(
-          arranged.groupCount > 1
-            ? `Arranged ${arranged.serialCount} frames across ${arranged.groupCount} animation batches.`
-            : `Arranged ${arranged.serialCount} frame${arranged.serialCount === 1 ? "" : "s"} by filename serial.`
-        );
-      } else {
-        setSerialSortNotice("No filename serial numbers found — kept current order.");
-      }
-      return arranged.items;
-    });
+    } else {
+      setSerialSortNotice("No filename serial numbers found — kept current order.");
+    }
     setSwapSourceIndex(null);
   }, []);
 

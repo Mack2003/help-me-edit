@@ -1,9 +1,16 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
+import Script from "next/script";
 import { AppFooter } from "@/components/layout/AppFooter";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { DEFAULT_OG_IMAGE, ROUTE_SEO, SITE_NAME, SITE_URL } from "@/config/seo";
 import "./globals.css";
+
+declare global {
+  interface Window {
+    dataLayer?: unknown[];
+  }
+}
 
 const uiSans = Inter({
   subsets: ["latin"],
@@ -56,6 +63,9 @@ export const metadata: Metadata = {
     index: true,
     follow: true,
   },
+  verification: {
+    google: "YuCXxv_QY3cnKK6jmRjR-eZuR6lbViUAzfS3aOQ3CLE",
+  },
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },
@@ -77,6 +87,18 @@ export default function RootLayout({
         <AppHeader />
         <main className="flex-1">{children}</main>
         <AppFooter />
+        <Script
+          id="gtm-loader"
+          src="https://www.googletagmanager.com/gtm.js?id=GTM-T9R8WHG6"
+          strategy="afterInteractive"
+        />
+        <Script id="gtag-init" strategy="afterInteractive">
+          {`
+            window.dataLayer = window.dataLayer || [];
+            function gtag(){window.dataLayer.push(arguments);}
+            gtag('js', new Date());
+          `}
+        </Script>
       </body>
     </html>
   );

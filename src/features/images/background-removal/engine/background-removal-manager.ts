@@ -77,7 +77,7 @@ async function runSingleStrategyAttempt(
   let workingMask = seg.mask;
   if (strategy.useChromaFusion && strategy.modelId !== "chroma-only") {
     const chromaMask = computeChromaKeyMask(rgba, width, height, decision.analysis);
-    workingMask = fuseSegmentationWithChroma(workingMask, chromaMask, decision.analysis);
+    workingMask = fuseSegmentationWithChroma(workingMask, chromaMask, decision.analysis, rgba);
   }
 
   onProgress?.({

@@ -618,39 +618,60 @@ export interface ParsedFilenameSerial {
   hasSerial: boolean;
   primarySerial: number | null;
   tokens: number[];
+  startingGroup: string;
+}
+
+function stripSpriteMetadataTags(filename: string): string {
+  const stem = filename.replace(/\.[^.]+$/, "");
+  return (
+    stem
+      // Strip timestamp suffixes like `_0-00s`, `_1-25s`, `_12s` emitted by frame extractors
+      .replace(/(?:^|[_\-\s])\d+(?:-\d+)?s(?=$|[_\-\s])/gi, " ")
+      // Strip dimension tags like `64x64` or `_120×120`
+      .replace(/(?:^|[\s_\-(])\d+\s*[xX×]\s*\d+(?=$|[\s_\-)])/gi, " ")
+      // Strip explicit version tags like `_v2` or `-v10`
+      .replace(/(?:^|[_\-\s])v\d+(?=$|[_\-\s])/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
 }
 
 /**
- * Extracts a numeric serial sequence from an uploaded filename stem
- * (ignoring dimension tags like `64x64` or version suffixes like `_v2` when other digits exist).
+ * Parses a sprite filename into its starting group prefix and trailing frame serial number:
+ * - Strips extension and non-serial tags (timestamp `_0-25s`, dimensions `64x64`, version `_v2`).
+ * - Extracts the trailing integer at the end of the cleaned filename (supports `_0001`, `-12`, ` (3)`).
+ * - Preserves digits embedded inside the starting group prefix (`clip1_001` vs `clip2_001`).
  */
 export function extractFilenameSerial(filename: string): ParsedFilenameSerial {
-  const stem = filename.replace(/\.[^.]+$/, "");
-  const cleaned = stem
-    .replace(/(?:^|[\s_\-(])\d+\s*[xX×]\s*\d+(?=$|[\s_\-)])/gi, " ")
-    .replace(/(?:^|[_\-\s])v\d+(?=$|[_\-\s])/gi, " ");
+  const cleaned = stripSpriteMetadataTags(filename);
+  const trailingMatch = cleaned.match(/^(.*?)(?:[\s_\-.(\[]+)?(\d+)\)?$/);
 
-  const cleanedMatches = cleaned.match(/\d+/g);
-  const rawMatches = cleanedMatches && cleanedMatches.length > 0 ? cleanedMatches : stem.match(/\d+/g);
-
-  if (!rawMatches || rawMatches.length === 0) {
-    return { hasSerial: false, primarySerial: null, tokens: [] };
+  if (!trailingMatch) {
+    return {
+      hasSerial: false,
+      primarySerial: null,
+      tokens: [],
+      startingGroup: cleaned.replace(/[\s_\-.(\[]+$/g, "").trim(),
+    };
   }
 
-  const tokens = rawMatches.map((m) => Number.parseInt(m, 10));
-  const primarySerial = tokens[tokens.length - 1] ?? null;
+  const rawPrefix = (trailingMatch[1] ?? "").replace(/[\s_\-.(\[]+$/g, "").trim();
+  const trailingNum = Number.parseInt(trailingMatch[2]!, 10);
+  const allMatches = cleaned.match(/\d+/g) ?? [trailingMatch[2]!];
+  const tokens = allMatches.map((m) => Number.parseInt(m, 10));
 
   return {
-    hasSerial: primarySerial !== null && Number.isFinite(primarySerial),
-    primarySerial,
+    hasSerial: Number.isFinite(trailingNum),
+    primarySerial: Number.isFinite(trailingNum) ? trailingNum : null,
     tokens,
+    startingGroup: rawPrefix,
   };
 }
 
 /**
  * Scans filenames cleanly:
- * - Files containing serial numbers (e.g. `03`, `30`, `042`, `50`, `0102`) are arranged ascending numerically.
- * - Files without any serial numbers retain their exact original import order cleanly.
+ * - Files containing trailing serial numbers (e.g. `03`, `30`, `042`, `50`, `0102`) are arranged ascending numerically.
+ * - Files without trailing serial numbers retain their exact original import order cleanly.
  */
 export function sortItemsByFilenameSerial<T>(
   items: ReadonlyArray<T>,
@@ -698,25 +719,25 @@ export function sortItemsByFilenameSerial<T>(
 }
 
 /**
- * Extracts a clean animation group identifier from a sprite filename
- * (e.g. `walk_0001_0-25s.png` -> `walk`, `hero-idle-24.png` -> `hero-idle`).
+ * Extracts the starting animation group name preceding the trailing frame serial number
+ * (e.g. `walk_0001_0-25s.png` -> `walk`, `clip2_001.png` -> `clip2`, `hero-idle-24.png` -> `hero-idle`).
  */
 export function inferAnimationGroupName(filename: string): string {
-  const stem = filename.replace(/\.[^.]+$/, "");
-  const cleaned = stem
-    .replace(/(?:^|[\s_\-(])\d+\s*[xX×]\s*\d+(?=$|[\s_\-)])/gi, "")
-    .replace(/(?:^|[_\-\s])\d+-\d+s(?=$|[_\-\s])/gi, "")
-    .replace(/(?:^|[_\-\s])v\d+(?=$|[_\-\s])/gi, "")
-    .replace(/[\s_\-]*\d+[\s_\-]*/g, " ")
-    .trim()
-    .replace(/\s+/g, "_");
-  return cleaned || stem || "clip";
+  const parsed = extractFilenameSerial(filename);
+  if (parsed.startingGroup) {
+    return parsed.startingGroup;
+  }
+  if (parsed.hasSerial) {
+    return "frames";
+  }
+  const stem = filename.replace(/\.[^.]+$/, "").trim();
+  return stem || "clip";
 }
 
 /**
- * Sorts uploaded sprite frames cleanly by animation batch/group first (preserving
- * batch appearance order so animation A 1..24 never interleaves with animation B 1..40),
- * and ascending numerically by filename serial within each group.
+ * Sorts uploaded sprite frames strictly by starting group name first (preserving
+ * batch appearance order so animation A 1..20 never interleaves with animation B 1..20),
+ * and ascending numerically by the trailing number at the end of each filename.
  */
 export function sortItemsByBatchAndSerial<T>(
   items: ReadonlyArray<T>,
@@ -731,11 +752,11 @@ export function sortItemsByBatchAndSerial<T>(
     const explicit = getGroup(it)?.trim();
     return explicit || inferAnimationGroupName(getName(it));
   });
+  const normalizedKeys = resolvedGroups.map((g) => g.toLowerCase());
 
-  // Check if explicit groups OR >= 2 frames share multi-group prefixes
   const groupCounts = new Map<string, number>();
-  for (const g of resolvedGroups) {
-    groupCounts.set(g, (groupCounts.get(g) ?? 0) + 1);
+  for (const k of normalizedKeys) {
+    groupCounts.set(k, (groupCounts.get(k) ?? 0) + 1);
   }
   const hasExplicitGroups = items.some((it) => Boolean(getGroup(it)?.trim()));
   const multiFrameGroups = Array.from(groupCounts.values()).filter((c) => c >= 2).length;
@@ -751,18 +772,18 @@ export function sortItemsByBatchAndSerial<T>(
   const buckets = new Map<string, T[]>();
   const order: string[] = [];
   for (let i = 0; i < items.length; i += 1) {
-    const g = resolvedGroups[i]!;
-    if (!buckets.has(g)) {
-      buckets.set(g, []);
-      order.push(g);
+    const key = normalizedKeys[i]!;
+    if (!buckets.has(key)) {
+      buckets.set(key, []);
+      order.push(key);
     }
-    buckets.get(g)!.push(items[i]!);
+    buckets.get(key)!.push(items[i]!);
   }
 
   const out: T[] = [];
   let totalSerial = 0;
-  for (const g of order) {
-    const sorted = sortItemsByFilenameSerial(buckets.get(g)!, getName);
+  for (const key of order) {
+    const sorted = sortItemsByFilenameSerial(buckets.get(key)!, getName);
     out.push(...sorted.items);
     totalSerial += sorted.serialCount;
   }

@@ -267,4 +267,75 @@ describe("quality assessor anomaly detection", () => {
     expect(chroma[10 * 120 + 10]).toBe(0);
     expect(chroma[60 * 120 + 100]).toBe(0);
   });
+
+  it("clears enclosed interior background gaps across arbitrary backdrop colors without harming foreground objects", () => {
+    const w = 96;
+    const h = 96;
+    const arbitraryBg: [number, number, number] = [238, 122, 102]; // Coral studio backdrop (not green screen)
+    const objectRgb: [number, number, number] = [34, 52, 92]; // Navy foreground (e.g. character torso/arm)
+
+    // Object spans 18..78 with an enclosed interior pocket at 38..58 (e.g. arm-torso or chair gap)
+    const rgba = makeSolidImage(w, h, arbitraryBg);
+    for (let y = 18; y < 78; y++) {
+      for (let x = 18; x < 78; x++) {
+        const inEnclosedGap = x >= 38 && x < 58 && y >= 38 && y < 58;
+        const color = inEnclosedGap ? arbitraryBg : objectRgb;
+        const p = (y * w + x) * 4;
+        rgba[p] = color[0];
+        rgba[p + 1] = color[1];
+        rgba[p + 2] = color[2];
+        rgba[p + 3] = 255;
+      }
+    }
+
+    // Add a tiny 2x2 bright metallic pinhole at (28,28) matching object highlights -> MUST be preserved!
+    for (let y = 27; y < 29; y++) {
+      for (let x = 27; x < 29; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 52;
+        rgba[p + 1] = 70;
+        rgba[p + 2] = 110;
+      }
+    }
+
+    // Simulated soft neural output: 0.28 semi-transparent haze trapped inside enclosed gap & soft pinhole at (28,28)
+    const aiMask = new Float32Array(w * h);
+    for (let y = 18; y < 78; y++) {
+      for (let x = 18; x < 78; x++) {
+        const inEnclosedGap = x >= 38 && x < 58 && y >= 38 && y < 58;
+        const inPinhole = x >= 27 && x < 29 && y >= 27 && y < 29;
+        if (inEnclosedGap) {
+          aiMask[y * w + x] = 0.28;
+        } else if (inPinhole) {
+          aiMask[y * w + x] = 0.22;
+        } else {
+          aiMask[y * w + x] = 0.96;
+        }
+      }
+    }
+
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+    const chromaMask = computeChromaKeyMask(rgba, w, h, analysis);
+    const fused = fuseSegmentationWithChroma(aiMask, chromaMask, analysis, rgba);
+    const refined = refineAlphaMatte(fused, rgba, w, h, "product-crisp");
+    const composited = compositeRgbaWithMask(refined.decontaminatedRgba, refined.mask, w, h);
+
+    // 1. Enclosed background pocket center is completely transparent (`alpha = 0`) with RGB zeroed
+    const pocketP = (48 * w + 48) * 4;
+    expect(composited.rgba[pocketP + 3]).toBe(0);
+    expect(composited.rgba[pocketP]).toBe(0);
+    expect(composited.rgba[pocketP + 1]).toBe(0);
+    expect(composited.rgba[pocketP + 2]).toBe(0);
+
+    // 2. Solid foreground object torso/arm remains 100% opaque with exact original RGB untouched
+    const fgP = (22 * w + 48) * 4;
+    expect(composited.rgba[fgP + 3]).toBeGreaterThanOrEqual(245);
+    expect(composited.rgba[fgP]).toBe(objectRgb[0]);
+    expect(composited.rgba[fgP + 1]).toBe(objectRgb[1]);
+    expect(composited.rgba[fgP + 2]).toBe(objectRgb[2]);
+
+    // 3. Foreground-colored pinhole at (28,28) was safely restored instead of punching a hole in the object
+    const pinP = (27 * w + 27) * 4;
+    expect(composited.rgba[pinP + 3]).toBeGreaterThanOrEqual(220);
+  });
 });

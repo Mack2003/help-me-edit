@@ -299,4 +299,48 @@ describe("Filename Serial Detection & Auto-Ordering", () => {
       fps: 12,
     });
   });
+
+  it("ignores extractor timestamp suffixes across 1.00s+ boundaries and divides clips with numeric prefixes cleanly by ending frame number", () => {
+    const extracted = [
+      "sprite_frame_0005_1-00s.png",
+      "sprite_frame_0002_0-25s.png",
+      "sprite_frame_0009_2-00s.png",
+      "sprite_frame_0001_0-00s.png",
+      "sprite_frame_0010_2-25s.png",
+      "sprite_frame_0003_0-50s.png",
+      "sprite_frame_0006_1-25s.png",
+    ].map((name) => ({ name }));
+
+    const arrangedExtracted = sortItemsByBatchAndSerial(
+      extracted,
+      (f) => f.name,
+      () => undefined
+    );
+    expect(arrangedExtracted.items.map((x) => x.name)).toEqual([
+      "sprite_frame_0001_0-00s.png",
+      "sprite_frame_0002_0-25s.png",
+      "sprite_frame_0003_0-50s.png",
+      "sprite_frame_0005_1-00s.png",
+      "sprite_frame_0006_1-25s.png",
+      "sprite_frame_0009_2-00s.png",
+      "sprite_frame_0010_2-25s.png",
+    ]);
+
+    const clip1 = Array.from({ length: 20 }, (_, i) => ({
+      name: `clip1_${20 - i}.png`,
+    }));
+    const clip2 = Array.from({ length: 20 }, (_, i) => ({
+      name: `clip2_${20 - i}.png`,
+    }));
+    const arrangedClips = sortItemsByBatchAndSerial(
+      [...clip1, ...clip2],
+      (f) => f.name,
+      () => undefined
+    );
+    expect(arrangedClips.groupCount).toBe(2);
+    expect(arrangedClips.items[0]!.name).toBe("clip1_1.png");
+    expect(arrangedClips.items[19]!.name).toBe("clip1_20.png");
+    expect(arrangedClips.items[20]!.name).toBe("clip2_1.png");
+    expect(arrangedClips.items[39]!.name).toBe("clip2_20.png");
+  });
 });

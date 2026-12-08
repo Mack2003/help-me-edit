@@ -351,3 +351,300 @@ export function fillSmallInteriorHoles(
 
   return out;
 }
+
+export function redmeanDistance(
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number
+): number {
+  const rMean = (r1 + r2) * 0.5;
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  return Math.sqrt(
+    (2 + rMean / 256) * dr * dr +
+      4 * dg * dg +
+      (2 + (255 - rMean) / 256) * db * db
+  );
+}
+
+/**
+ * Extracts dominant RGB clusters purely from exterior background pixels
+ * (border-reachable `mask <= 0.14`, falling back to outer perimeter samples)
+ * so interior pockets and semi-transparent fringes can be checked against any
+ * background color or multi-tone sweep.
+ */
+export function extractExteriorBgPalette(
+  rgba: Uint8ClampedArray,
+  mask: Float32Array,
+  width: number,
+  height: number,
+  maxClusters = 6
+): Array<[number, number, number]> {
+  const n = width * height;
+  const exterior = new Uint8Array(n);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+
+  const trySeed = (idx: number) => {
+    if (!exterior[idx] && (mask[idx] ?? 0) <= 0.14) {
+      exterior[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < width; x++) {
+    trySeed(x);
+    trySeed((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    trySeed(y * width);
+    trySeed(y * width + (width - 1));
+  }
+
+  while (head < tail) {
+    const cur = queue[head++]!;
+    const x = cur % width;
+    const y = (cur - x) / width;
+    if (x > 0) trySeed(cur - 1);
+    if (x + 1 < width) trySeed(cur + 1);
+    if (y > 0) trySeed(cur - width);
+    if (y + 1 < height) trySeed(cur + width);
+  }
+
+  const buckets = new Map<
+    number,
+    { count: number; sumR: number; sumG: number; sumB: number }
+  >();
+  const step = Math.max(1, Math.floor(Math.sqrt(n / 4096)));
+
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      const idx = y * width + x;
+      const isBorder = x < 2 || x >= width - 2 || y < 2 || y >= height - 2;
+      if (tail > 0 ? !exterior[idx] : !isBorder) continue;
+      const p = idx * 4;
+      const r = rgba[p] ?? 0;
+      const g = rgba[p + 1] ?? 0;
+      const b = rgba[p + 2] ?? 0;
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      const entry = buckets.get(key);
+      if (entry) {
+        entry.count++;
+        entry.sumR += r;
+        entry.sumG += g;
+        entry.sumB += b;
+      } else {
+        buckets.set(key, { count: 1, sumR: r, sumG: g, sumB: b });
+      }
+    }
+  }
+
+  if (buckets.size === 0) {
+    return [[rgba[0] ?? 255, rgba[1] ?? 255, rgba[2] ?? 255]];
+  }
+
+  return Array.from(buckets.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxClusters)
+    .map((c) => [
+      Math.round(c.sumR / c.count),
+      Math.round(c.sumG / c.count),
+      Math.round(c.sumB / c.count),
+    ]);
+}
+
+export function nearestPaletteRgb(
+  r: number,
+  g: number,
+  b: number,
+  palette: ReadonlyArray<[number, number, number]>
+): { dist: number; rgb: [number, number, number] } {
+  let bestDist = Number.POSITIVE_INFINITY;
+  let bestRgb: [number, number, number] = palette[0] ?? [255, 255, 255];
+  for (let i = 0; i < palette.length; i++) {
+    const c = palette[i]!;
+    const d = redmeanDistance(r, g, b, c[0], c[1], c[2]);
+    if (d < bestDist) {
+      bestDist = d;
+      bestRgb = c;
+    }
+  }
+  return { dist: bestDist, rgb: bestRgb };
+}
+
+/**
+ * Classifies enclosed non-border components safely so genuine interior background
+ * pockets (arm-torso gaps, chair rungs, handle cutouts) clear cleanly to `0` across
+ * any background color, while foreground-matching dropout pinholes are preserved
+ * without ever harming the foreground object.
+ */
+export function cleanInteriorPocketsColorAware(
+  mask: Float32Array,
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  exteriorPalette: ReadonlyArray<[number, number, number]>,
+  options: {
+    pocketThreshold?: number;
+    maxFillHolePixels?: number;
+  } = {}
+): Float32Array {
+  const pocketThreshold = options.pocketThreshold ?? 0.62;
+  const maxFillHolePixels =
+    options.maxFillHolePixels ?? Math.max(32, Math.floor(width * height * 0.003));
+  const n = width * height;
+
+  // Trace exterior background (pixels < 0.5 reachable from borders)
+  const outsideBg = new Uint8Array(n);
+  const extQueue = new Int32Array(n);
+  let eHead = 0;
+  let eTail = 0;
+
+  const tryExt = (idx: number) => {
+    if (!outsideBg[idx] && (mask[idx] ?? 0) < 0.5) {
+      outsideBg[idx] = 1;
+      extQueue[eTail++] = idx;
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    tryExt(x);
+    tryExt((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    tryExt(y * width);
+    tryExt(y * width + (width - 1));
+  }
+  while (eHead < eTail) {
+    const cur = extQueue[eHead++]!;
+    const x = cur % width;
+    const y = (cur - x) / width;
+    if (x > 0) tryExt(cur - 1);
+    if (x + 1 < width) tryExt(cur + 1);
+    if (y > 0) tryExt(cur - width);
+    if (y + 1 < height) tryExt(cur + width);
+  }
+
+  const visited = new Uint8Array(n);
+  const out = new Float32Array(mask);
+  const compPixels = new Int32Array(n);
+  const ringVisited = new Uint8Array(n);
+
+  for (let i = 0; i < n; i++) {
+    if (outsideBg[i] || visited[i] || (mask[i] ?? 0) >= pocketThreshold) continue;
+
+    let cHead = 0;
+    let cTail = 0;
+    compPixels[cTail++] = i;
+    visited[i] = 1;
+
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let sumMask = 0;
+    let ringR = 0;
+    let ringG = 0;
+    let ringB = 0;
+    let ringCount = 0;
+    const ringIndices: number[] = [];
+
+    while (cHead < cTail) {
+      const cur = compPixels[cHead++]!;
+      sumMask += mask[cur] ?? 0;
+      const cp = cur * 4;
+      sumR += rgba[cp] ?? 0;
+      sumG += rgba[cp + 1] ?? 0;
+      sumB += rgba[cp + 2] ?? 0;
+
+      const x = cur % width;
+      const y = (cur - x) / width;
+      const neighbors = [
+        x > 0 ? cur - 1 : -1,
+        x + 1 < width ? cur + 1 : -1,
+        y > 0 ? cur - width : -1,
+        y + 1 < height ? cur + width : -1,
+      ];
+      for (const nb of neighbors) {
+        if (nb < 0) continue;
+        const m = mask[nb] ?? 0;
+        if (!outsideBg[nb] && !visited[nb] && m < pocketThreshold) {
+          visited[nb] = 1;
+          compPixels[cTail++] = nb;
+        } else if (m >= 0.72 && !ringVisited[nb]) {
+          ringVisited[nb] = 1;
+          ringIndices.push(nb);
+          const np = nb * 4;
+          ringR += rgba[np] ?? 0;
+          ringG += rgba[np + 1] ?? 0;
+          ringB += rgba[np + 2] ?? 0;
+          ringCount++;
+        }
+      }
+    }
+
+    for (const rIdx of ringIndices) ringVisited[rIdx] = 0;
+
+    const meanR = sumR / Math.max(1, cTail);
+    const meanG = sumG / Math.max(1, cTail);
+    const meanB = sumB / Math.max(1, cTail);
+    const bgMatch = nearestPaletteRgb(meanR, meanG, meanB, exteriorPalette);
+
+    const fgRingR = ringCount > 0 ? ringR / ringCount : meanR;
+    const fgRingG = ringCount > 0 ? ringG / ringCount : meanG;
+    const fgRingB = ringCount > 0 ? ringB / ringCount : meanB;
+    const distToFgRing =
+      ringCount > 0
+        ? redmeanDistance(meanR, meanG, meanB, fgRingR, fgRingG, fgRingB)
+        : Number.POSITIVE_INFINITY;
+
+    const meanMask = sumMask / Math.max(1, cTail);
+    const maxBgDistAllowed = meanMask < 0.38 ? 82 : 48;
+    const isConfirmedBgPocket =
+      bgMatch.dist <= maxBgDistAllowed &&
+      (ringCount === 0 ||
+        distToFgRing > Math.max(bgMatch.dist * 1.42, bgMatch.dist + 16));
+
+    if (isConfirmedBgPocket) {
+      for (let k = 0; k < cTail; k++) {
+        const pxIdx = compPixels[k]!;
+        const pp = pxIdx * 4;
+        const pxBg = nearestPaletteRgb(
+          rgba[pp] ?? 0,
+          rgba[pp + 1] ?? 0,
+          rgba[pp + 2] ?? 0,
+          exteriorPalette
+        ).dist;
+        const pxFg =
+          ringCount > 0
+            ? redmeanDistance(
+                rgba[pp] ?? 0,
+                rgba[pp + 1] ?? 0,
+                rgba[pp + 2] ?? 0,
+                fgRingR,
+                fgRingG,
+                fgRingB
+              )
+            : Number.POSITIVE_INFINITY;
+
+        if (pxBg <= maxBgDistAllowed + 8 && pxBg < pxFg * 0.85) {
+          out[pxIdx] = 0;
+        }
+      }
+    } else if (
+      cTail <= maxFillHolePixels &&
+      ringCount > 0 &&
+      distToFgRing <= bgMatch.dist * 1.1
+    ) {
+      // Genuine foreground-matching pinhole -> restore alpha safely without filling real background gaps
+      for (let k = 0; k < cTail; k++) {
+        out[compPixels[k]!] = Math.max(out[compPixels[k]!] ?? 0, 0.96);
+      }
+    }
+  }
+
+  return out;
+}

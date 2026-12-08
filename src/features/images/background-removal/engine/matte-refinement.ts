@@ -1,8 +1,11 @@
 import type { MatteProfile } from "../types/background-removal";
 import {
+  cleanInteriorPocketsColorAware,
+  extractExteriorBgPalette,
   extractNormalizedLuma,
-  fillSmallInteriorHoles,
   guidedFilterMask,
+  nearestPaletteRgb,
+  redmeanDistance,
   removeSmallForegroundIslands,
 } from "../utils/mask-processing";
 
@@ -16,9 +19,48 @@ export interface RefinedMatteResult {
  * Refines an edge-transition band while keeping solid core interiors (>0.92)
  * and solid backgrounds (<0.05) locked to avoid blurry halo softening.
  */
+function findNearestForegroundRgb(
+  rgba: Uint8ClampedArray,
+  mask: Float32Array,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  radius: number
+): [number, number, number] | null {
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let wSum = 0;
+
+  const y0 = Math.max(0, y - radius);
+  const y1 = Math.min(height - 1, y + radius);
+  const x0 = Math.max(0, x - radius);
+  const x1 = Math.min(width - 1, x + radius);
+
+  for (let ny = y0; ny <= y1; ny++) {
+    for (let nx = x0; nx <= x1; nx++) {
+      const nIdx = ny * width + nx;
+      const na = mask[nIdx] ?? 0;
+      if (na >= 0.85) {
+        const np = nIdx * 4;
+        sumR += (rgba[np] ?? 0) * na;
+        sumG += (rgba[np + 1] ?? 0) * na;
+        sumB += (rgba[np + 2] ?? 0) * na;
+        wSum += na;
+      }
+    }
+  }
+
+  if (wSum <= 0) return null;
+  return [sumR / wSum, sumG / wSum, sumB / wSum];
+}
+
 function applySelectiveBoundaryGuidedRefine(
   mask: Float32Array,
   guideLuma: Float32Array,
+  rgba: Uint8ClampedArray,
+  exteriorPalette: ReadonlyArray<[number, number, number]>,
   width: number,
   height: number,
   radius: number,
@@ -29,20 +71,41 @@ function applySelectiveBoundaryGuidedRefine(
   const n = mask.length;
   const out = new Float32Array(n);
 
-  for (let i = 0; i < n; i++) {
-    const orig = mask[i] ?? 0;
-    const g = guided[i] ?? orig;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const orig = mask[i] ?? 0;
+      const g = guided[i] ?? orig;
 
-    if (orig >= 0.96 || orig <= 0.03) {
-      // Keep deep interior & deep background stable unless guided edge crosses closely
-      out[i] = Math.abs(g - orig) < 0.08 ? orig : orig * 0.7 + g * 0.3;
-    } else {
-      // Active boundary zone: favor edge-aligned guided alpha
+      if (orig >= 0.96 || orig <= 0.03) {
+        out[i] = Math.abs(g - orig) < 0.08 ? orig : orig * 0.7 + g * 0.3;
+        continue;
+      }
+
       let val = orig * 0.25 + g * 0.75;
       if (sharpEdges) {
-        // Gentle S-curve tightens cartoon/product outlines to crisp anti-aliased edge
         val = val <= 0.16 ? 0 : val >= 0.86 ? 1 : (val - 0.16) / 0.7;
       }
+
+      // Suppress weak interior/edge background haze cleanly when pixel closely matches exterior backdrop
+      if (val > 0.02 && val < 0.34) {
+        const p = i * 4;
+        const r = rgba[p] ?? 0;
+        const gr = rgba[p + 1] ?? 0;
+        const b = rgba[p + 2] ?? 0;
+        const bgDist = nearestPaletteRgb(r, gr, b, exteriorPalette).dist;
+        const maxHazeBgDist = val < 0.25 ? 64 : 36;
+        if (bgDist <= maxHazeBgDist) {
+          const nearFg = findNearestForegroundRgb(rgba, mask, width, height, x, y, 4);
+          const fgDist = nearFg
+            ? redmeanDistance(r, gr, b, nearFg[0], nearFg[1], nearFg[2])
+            : Number.POSITIVE_INFINITY;
+          if (fgDist > Math.max(bgDist * 1.4, bgDist + 14)) {
+            val = 0;
+          }
+        }
+      }
+
       out[i] = val < 0 ? 0 : val > 1 ? 1 : val;
     }
   }
@@ -51,13 +114,16 @@ function applySelectiveBoundaryGuidedRefine(
 }
 
 /**
- * Performs targeted edge color decontamination ONLY at semi-transparent boundary pixels
- * (0.04 < alpha < 0.90) by borrowing the nearest clean foreground color within a 3px
- * neighborhood. Opaque interior pixels remain 100% bit-for-bit identical to Original RGB.
+ * Performs color-agnostic background un-mixing & edge decontamination ONLY at
+ * semi-transparent boundary pixels (0.04 < alpha < 0.90), solving
+ * `C_fg = (C_obs - (1 - alpha) * C_bg) / alpha` stabilized by nearby confident
+ * foreground pixels so trapped arbitrary background colors vanish without spilling
+ * or altering opaque foreground interiors (`alpha >= 0.90`).
  */
 function decontaminateEdgeColors(
   rgba: Uint8ClampedArray,
   mask: Float32Array,
+  exteriorPalette: ReadonlyArray<[number, number, number]>,
   width: number,
   height: number,
   strength: number
@@ -65,48 +131,45 @@ function decontaminateEdgeColors(
   const out = new Uint8ClampedArray(rgba);
   if (strength <= 0) return out;
 
-  const radius = 3;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
       const a = mask[idx] ?? 0;
       if (a <= 0.04 || a >= 0.9) continue;
 
-      let sumR = 0;
-      let sumG = 0;
-      let sumB = 0;
-      let wSum = 0;
+      const nearFg =
+        findNearestForegroundRgb(rgba, mask, width, height, x, y, 3) ??
+        findNearestForegroundRgb(rgba, mask, width, height, x, y, 6);
+      if (!nearFg) continue;
 
-      const y0 = Math.max(0, y - radius);
-      const y1 = Math.min(height - 1, y + radius);
-      const x0 = Math.max(0, x - radius);
-      const x1 = Math.min(width - 1, x + radius);
+      const [fgR, fgG, fgB] = nearFg;
+      const p = idx * 4;
+      const obsR = rgba[p] ?? 0;
+      const obsG = rgba[p + 1] ?? 0;
+      const obsB = rgba[p + 2] ?? 0;
 
-      for (let ny = y0; ny <= y1; ny++) {
-        for (let nx = x0; nx <= x1; nx++) {
-          const nIdx = ny * width + nx;
-          const na = mask[nIdx] ?? 0;
-          if (na >= 0.88) {
-            const np = nIdx * 4;
-            sumR += (rgba[np] ?? 0) * na;
-            sumG += (rgba[np + 1] ?? 0) * na;
-            sumB += (rgba[np + 2] ?? 0) * na;
-            wSum += na;
-          }
-        }
-      }
+      const bgMatch = nearestPaletteRgb(obsR, obsG, obsB, exteriorPalette);
+      const [bgR, bgG, bgB] = bgMatch.rgb;
+      const denom = Math.max(0.14, a);
+      const invA = 1 - a;
 
-      if (wSum > 0) {
-        const fgR = sumR / wSum;
-        const fgG = sumG / wSum;
-        const fgB = sumB / wSum;
-        // Decontaminate stronger as alpha approaches lower semi-transparent fringe
-        const blend = Math.min(strength, (1 - a) * strength);
-        const p = idx * 4;
-        out[p] = Math.round((rgba[p] ?? 0) * (1 - blend) + fgR * blend);
-        out[p + 1] = Math.round((rgba[p + 1] ?? 0) * (1 - blend) + fgG * blend);
-        out[p + 2] = Math.round((rgba[p + 2] ?? 0) * (1 - blend) + fgB * blend);
-      }
+      const unR = Math.max(0, Math.min(255, (obsR - invA * bgR) / denom));
+      const unG = Math.max(0, Math.min(255, (obsG - invA * bgG) / denom));
+      const unB = Math.max(0, Math.min(255, (obsB - invA * bgB) / denom));
+
+      const unmixPlausibility = redmeanDistance(unR, unG, unB, fgR, fgG, fgB);
+      const targetR = unmixPlausibility <= 95 ? unR : fgR;
+      const targetG = unmixPlausibility <= 95 ? unG : fgG;
+      const targetB = unmixPlausibility <= 95 ? unB : fgB;
+
+      const blend =
+        unmixPlausibility <= 95
+          ? Math.min(0.95, Math.max(0.35, strength))
+          : Math.min(strength, invA * strength);
+
+      out[p] = Math.round(obsR * (1 - blend) + targetR * blend);
+      out[p + 1] = Math.round(obsG * (1 - blend) + targetG * blend);
+      out[p + 2] = Math.round(obsB * (1 - blend) + targetB * blend);
     }
   }
 
@@ -134,14 +197,26 @@ export function refineAlphaMatte(
     profile === "illustration-sharp" ? 0.42 : 0.35
   );
 
-  const holeCleaned = fillSmallInteriorHoles(
+  const exteriorPalette = extractExteriorBgPalette(
+    originalRgba,
     cleaned,
     width,
+    height
+  );
+
+  const holeCleaned = cleanInteriorPocketsColorAware(
+    cleaned,
+    originalRgba,
+    width,
     height,
-    0.5,
-    profile === "product-crisp"
-      ? Math.max(64, Math.floor(width * height * 0.005))
-      : Math.max(32, Math.floor(width * height * 0.0025))
+    exteriorPalette,
+    {
+      pocketThreshold: 0.62,
+      maxFillHolePixels:
+        profile === "product-crisp"
+          ? Math.max(64, Math.floor(width * height * 0.005))
+          : Math.max(32, Math.floor(width * height * 0.0025)),
+    }
   );
 
   const luma = extractNormalizedLuma(originalRgba, width, height);
@@ -158,6 +233,8 @@ export function refineAlphaMatte(
   const refinedMask = applySelectiveBoundaryGuidedRefine(
     holeCleaned,
     luma,
+    originalRgba,
+    exteriorPalette,
     width,
     height,
     radius,
@@ -171,12 +248,13 @@ export function refineAlphaMatte(
       : profile === "chroma-assisted"
         ? 0.72
         : profile === "illustration-sharp"
-          ? 0.2
-          : 0.45;
+          ? 0.25
+          : 0.5;
 
   const decontaminatedRgba = decontaminateEdgeColors(
     originalRgba,
     refinedMask,
+    exteriorPalette,
     width,
     height,
     decontamStrength

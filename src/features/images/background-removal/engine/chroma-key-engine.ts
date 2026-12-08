@@ -117,15 +117,19 @@ export function computeChromaKeyMask(
  * Combines neural segmentation confidence with border-protected chroma backdrop info
  * so flat halo remnants along uniform studio edges vanish cleanly while protected
  * white-on-white or dark-on-dark foreground interiors are preserved.
+ * When `rgba` is passed, enclosed pockets (`ck === 1`) where neural confidence is already
+ * background-leaning (`ai < 0.45`) are NOT inflated back toward foreground.
  */
 export function fuseSegmentationWithChroma(
   aiMask: Float32Array,
   chromaMask: Float32Array,
-  analysis: ImageAnalysisCharacteristics
+  analysis: ImageAnalysisCharacteristics,
+  rgba?: Uint8ClampedArray
 ): Float32Array {
   const n = aiMask.length;
   const out = new Float32Array(n);
   const weight = analysis.borderUniformity >= 0.92 ? 0.35 : 0.2;
+  const [bgR, bgG, bgB] = analysis.dominantBorderRgb;
 
   for (let i = 0; i < n; i++) {
     const ai = aiMask[i] ?? 0;
@@ -137,6 +141,22 @@ export function fuseSegmentationWithChroma(
     } else if (ck === 0 && ai < 0.48) {
       // Remove weak halo bleeding onto verified border-connected backdrop
       out[i] = Math.max(0, ai * (1 - weight * 2));
+    } else if (ck >= 0.99 && ai < 0.48) {
+      // Enclosed unvisited chroma pocket: check whether pixel color matches exterior background
+      if (rgba) {
+        const p = i * 4;
+        const dBg = perceptualDistance(
+          rgba[p] ?? 0,
+          rgba[p + 1] ?? 0,
+          rgba[p + 2] ?? 0,
+          bgR,
+          bgG,
+          bgB
+        );
+        out[i] = dBg <= 44 ? Math.max(0, ai * 0.5) : ai;
+      } else {
+        out[i] = ai * (1 - weight) + ck * weight;
+      }
     } else {
       out[i] = ai * (1 - weight) + ck * weight;
     }
