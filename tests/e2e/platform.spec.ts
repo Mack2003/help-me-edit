@@ -214,6 +214,10 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     );
     await page.getByRole("button", { name: /Processed Results/i }).click();
 
+    // Verify single-file size & downloadable ZIP size label + archive integrity
+    await expect(page.getByText(/File size:\s*[\d.]+\s*(KB|MB)/i)).toBeVisible();
+    await expect(page.getByText(/Total ZIP size:\s*[\d.]+\s*(KB|MB)/i)).toBeVisible();
+
     // Verify downloadable ZIP integrity
     const [zipDownload] = await Promise.all([
       page.waitForEvent("download"),
@@ -490,6 +494,7 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
 
     await page.getByRole("button", { name: /Run Batch \(3 Files\)/i }).click();
     await expect(page.getByText("3 completed")).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByText(/Total ZIP size:\s*[\d.]+\s*(KB|MB)/i)).toBeVisible();
 
     const [zipDownload] = await Promise.all([
       page.waitForEvent("download"),
@@ -539,6 +544,9 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     });
     await expect(
       page.getByLabel("Extracted frames gallery").getByText(/120×120/i).first()
+    ).toBeVisible();
+    await expect(
+      page.getByLabel("Extracted frames gallery").getByText(/Total ZIP size:\s*[\d.]+\s*(KB|MB)/i)
     ).toBeVisible();
 
     const [zipDownload] = await Promise.all([
@@ -759,8 +767,26 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       page.getByLabel("Sprite sheet canvas preview").getByText("204×68 px")
     ).toBeVisible();
 
-    // Verify default WEBP download signature & ZIP bundle containing WebP + JSON Atlas + CSS
+    // Verify default WEBP downloadable size + ZIP total size in KB/MB & quality recalculation loader
     await expect(page.locator("#sprite-export-format")).toHaveValue("webp");
+    const sizeBanner = page.getByLabel("Downloadable sprite sheet file size");
+    await expect(sizeBanner).toBeVisible();
+    await expect(sizeBanner).toContainText(/WEBP Size:\s*[\d.]+\s*(KB|MB)/i);
+    await expect(sizeBanner).toContainText(/ZIP Total:\s*[\d.]+\s*(KB|MB)/i);
+
+    // Change quality slider and verify progress loader appears & Download button disables while calculating
+    const qualitySlider = page.locator("#sprite-quality");
+    await qualitySlider.fill("55");
+    await qualitySlider.dispatchEvent("change");
+    await expect(page.getByLabel("Calculating sprite sheet file size")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Download Sprite Sheet \(WEBP\)/i })
+    ).toBeDisabled();
+    await expect(sizeBanner).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Download Sprite Sheet \(WEBP\)/i })
+    ).toBeEnabled();
+
     const [webpDownload] = await Promise.all([
       page.waitForEvent("download"),
       page.getByRole("button", { name: /Download Sprite Sheet \(WEBP\)/i }).click(),
@@ -955,6 +981,10 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     expect(frameNames.length).toBeGreaterThanOrEqual(2);
     expect(frameNames[0]).toMatch(/^sprite_frame_0001_/);
     expect(frameNames[1]).toMatch(/^sprite_frame_0002_/);
+
+    const autoSizeBanner = page.getByLabel("Downloadable sprite sheet file size");
+    await expect(autoSizeBanner).toBeVisible();
+    await expect(autoSizeBanner).toContainText(/WEBP Size:\s*[\d.]+\s*(KB|MB)/i);
 
     const [webpDownload] = await Promise.all([
       page.waitForEvent("download"),

@@ -19,6 +19,28 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
+ * Formats byte counts explicitly in KB or MB (or GB+ for huge files) so
+ * downloadable output summaries always show KB or MB clarity.
+ */
+export function formatFileSizeKbMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0.00 KB";
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    const decimals = kb >= 100 ? 0 : kb >= 10 ? 1 : 2;
+    return `${kb.toFixed(decimals)} KB`;
+  }
+  const units = ["MB", "GB", "TB"];
+  let value = kb / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(decimals)} ${units[unitIndex]}`;
+}
+
+/**
  * Formats seconds into mm:ss or hh:mm:ss timestamps.
  */
 export function formatDuration(seconds: number): string {

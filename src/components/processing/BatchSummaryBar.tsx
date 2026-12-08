@@ -2,6 +2,7 @@
 
 import { Archive, Trash2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { formatFileSizeKbMb } from "@/lib/utilities/format";
 import type { MediaJob } from "@/types/media";
 
 export interface BatchSummaryBarProps {
@@ -28,7 +29,12 @@ export function BatchSummaryBar({
       j.status === "processing" ||
       j.status === "queued"
   ).length;
-  const completedCount = jobs.filter((j) => j.status === "completed").length;
+  const completedJobs = jobs.filter((j) => j.status === "completed");
+  const completedCount = completedJobs.length;
+  const totalOutputBytes = completedJobs.reduce(
+    (sum, j) => sum + (j.result?.sizeBytes ?? 0),
+    0
+  );
   const failedCount = jobs.filter((j) => j.status === "failed").length;
 
   return (
@@ -58,10 +64,16 @@ export function BatchSummaryBar({
         ) : null}
 
         {completedCount > 0 && onDownloadZip ? (
-          <Button size="sm" disabled={isExportingZip} onClick={onDownloadZip}>
-            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-            {isExportingZip ? "Packaging ZIP..." : `Download ZIP (${completedCount})`}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              Total ZIP size:{" "}
+              <strong className="text-foreground">{formatFileSizeKbMb(totalOutputBytes)}</strong>
+            </span>
+            <Button size="sm" disabled={isExportingZip} onClick={onDownloadZip}>
+              <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+              {isExportingZip ? "Packaging ZIP..." : `Download ZIP (${completedCount})`}
+            </Button>
+          </div>
         ) : null}
 
         {onClearAll ? (

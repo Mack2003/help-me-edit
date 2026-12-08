@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { formatBytes, formatDuration, formatSizeDelta } from "./format";
+import {
+  formatBytes,
+  formatDuration,
+  formatFileSizeKbMb,
+  formatSizeDelta,
+} from "./format";
 import { ObjectUrlRegistry } from "./urlRegistry";
 
 describe("format utilities", () => {
@@ -8,6 +13,13 @@ describe("format utilities", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1024)).toBe("1.00 KB");
     expect(formatBytes(4 * 1024 * 1024)).toBe("4.00 MB");
+  });
+
+  it("formats downloadable sizes explicitly in KB or MB", () => {
+    expect(formatFileSizeKbMb(0)).toBe("0.00 KB");
+    expect(formatFileSizeKbMb(512)).toBe("0.50 KB");
+    expect(formatFileSizeKbMb(42 * 1024)).toBe("42.0 KB");
+    expect(formatFileSizeKbMb(2.5 * 1024 * 1024)).toBe("2.50 MB");
   });
 
   it("formats durations cleanly", () => {

@@ -4,6 +4,7 @@ import * as React from "react";
 import type { ValidationRejection } from "@/components/upload/ValidationErrorBanner";
 import { createStreamingZip } from "@/lib/archive/zipExporter";
 import { validateMediaFile } from "@/lib/file-validation/magicBytes";
+import type { EncodedImageOutput } from "@/lib/media/imageEncoder";
 import {
   buildSpriteSheetFilename,
   computeSpriteSheetLayout,
@@ -24,6 +25,17 @@ import { ObjectUrlRegistry } from "@/lib/utilities/urlRegistry";
 export interface SpriteFrameItem extends SpriteDrawableItem {
   file?: File;
   objectUrl: string;
+}
+
+export interface SpriteExportEstimate {
+  sheetBytes: number | null;
+  zipBytes: number | null;
+  jsonBytes: number | null;
+  cssBytes: number | null;
+  isCalculating: boolean;
+  progress: number;
+  stageLabel: string;
+  error: string | null;
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -107,11 +119,28 @@ export function useSpriteSheet() {
   const [swapSourceIndex, setSwapSourceIndex] = React.useState<number | null>(null);
   const [rejections, setRejections] = React.useState<ValidationRejection[]>([]);
   const [isExporting, setIsExporting] = React.useState(false);
+  const [isSizeCalculationSuspended, setSizeCalculationSuspended] = React.useState(false);
+  const [exportEstimate, setExportEstimate] = React.useState<SpriteExportEstimate>({
+    sheetBytes: null,
+    zipBytes: null,
+    jsonBytes: null,
+    cssBytes: null,
+    isCalculating: false,
+    progress: 0,
+    stageLabel: "",
+    error: null,
+  });
   const [sheetName, setSheetName] = React.useState("sprite-sheet");
   const [serialSortNotice, setSerialSortNotice] = React.useState<string | null>(null);
 
   const registryRef = React.useRef<ObjectUrlRegistry | null>(null);
   const framesRef = React.useRef<SpriteFrameItem[]>([]);
+  const preparedExportRef = React.useRef<{
+    sheetKey: string;
+    encoded: EncodedImageOutput;
+    zipKey: string;
+    zipBlob: Blob;
+  } | null>(null);
 
   React.useEffect(() => {
     framesRef.current = frames;
@@ -525,17 +554,181 @@ export function useSpriteSheet() {
     return generateSpriteAtlasJson(layout, sheetFile, animations);
   }, [frames.length, layout, sheetName, config.outputFormat, animations]);
 
+  const sheetKey = React.useMemo(() => {
+    if (frames.length === 0) return "";
+    const frameParts = frames
+      .map((f) => `${f.id}:${f.width}x${f.height}:${f.groupName ?? ""}`)
+      .join("|");
+    return JSON.stringify({
+      frames: frameParts,
+      layoutMode: config.layoutMode,
+      columns: config.columns,
+      rows: config.rows,
+      sheetWidthPx: config.sheetWidthPx,
+      sheetHeightPx: config.sheetHeightPx,
+      cellWidthPx: config.cellWidthPx,
+      cellHeightPx: config.cellHeightPx,
+      spacingPx: config.spacingPx,
+      paddingPx: config.paddingPx,
+      alignment: config.alignment,
+      fitMode: config.fitMode,
+      trimTransparent: config.trimTransparent,
+      pixelated: config.pixelated,
+      alignAnimationsToNewRows: Boolean(config.alignAnimationsToNewRows),
+      backgroundHex: config.backgroundHex,
+      outputFormat: config.outputFormat,
+      quality: config.quality,
+      lossless: config.lossless,
+    });
+  }, [frames, config]);
+
+  const zipKey = React.useMemo(() => {
+    if (!sheetKey) return "";
+    const animKey = animations
+      .map((a) => `${a.id}:${a.name}:${a.startFrame}-${a.endFrame}:${a.fps ?? 12}`)
+      .join("|");
+    return `${sheetKey}::${sheetName.trim() || "sprite-sheet"}::${animKey}`;
+  }, [sheetKey, sheetName, animations]);
+
+  // Recalculate exact finalized Sprite Sheet & ZIP bundle byte sizes whenever format,
+  // quality, layout, or frame order changes (disabling downloads while calculating).
+  React.useEffect(() => {
+    if (frames.length === 0 || !sheetKey) {
+      preparedExportRef.current = null;
+      setExportEstimate({
+        sheetBytes: null,
+        zipBytes: null,
+        jsonBytes: null,
+        cssBytes: null,
+        isCalculating: false,
+        progress: 0,
+        stageLabel: "",
+        error: null,
+      });
+      return;
+    }
+
+    if (isSizeCalculationSuspended) {
+      preparedExportRef.current = null;
+      setExportEstimate({
+        sheetBytes: null,
+        zipBytes: null,
+        jsonBytes: null,
+        cssBytes: null,
+        isCalculating: false,
+        progress: 0,
+        stageLabel: "",
+        error: null,
+      });
+      return;
+    }
+
+    if (preparedExportRef.current?.zipKey === zipKey) {
+      return;
+    }
+
+    let cancelled = false;
+    const formatUpper = config.outputFormat.toUpperCase();
+    const qualityTag = config.outputFormat !== "png" ? ` (${config.quality}%)` : "";
+
+    setExportEstimate((prev) => ({
+      ...prev,
+      isCalculating: true,
+      progress: 15,
+      stageLabel: `Calculating ${formatUpper}${qualityTag} file size...`,
+      error: null,
+    }));
+
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          let encoded: EncodedImageOutput;
+          if (preparedExportRef.current?.sheetKey === sheetKey) {
+            encoded = preparedExportRef.current.encoded;
+          } else {
+            if (cancelled) return;
+            setExportEstimate((prev) => ({
+              ...prev,
+              isCalculating: true,
+              progress: 45,
+              stageLabel: `Encoding ${formatUpper}${qualityTag} sprite sheet...`,
+            }));
+            encoded = await exportSpriteSheetImage(frames, layout, config);
+          }
+
+          if (cancelled) return;
+          setExportEstimate((prev) => ({
+            ...prev,
+            isCalculating: true,
+            progress: 82,
+            stageLabel: "Calculating ZIP bundle size...",
+          }));
+
+          const cleanStem = sheetName.trim() || "sprite-sheet";
+          const sheetFile = buildSpriteSheetFilename(cleanStem, config.outputFormat);
+          const atlasJson = generateSpriteAtlasJson(layout, sheetFile, animations);
+          const cssMap = generateSpriteCss(layout, sheetFile);
+          const jsonBlob = new Blob([atlasJson], { type: "application/json" });
+          const cssBlob = new Blob([cssMap], { type: "text/css" });
+
+          const zipBlob = await createStreamingZip([
+            { filename: sheetFile, blob: encoded.blob, compress: false },
+            { filename: `${cleanStem}-atlas.json`, blob: jsonBlob, compress: true },
+            { filename: `${cleanStem}.css`, blob: cssBlob, compress: true },
+          ]);
+
+          if (cancelled) return;
+          preparedExportRef.current = {
+            sheetKey,
+            encoded,
+            zipKey,
+            zipBlob,
+          };
+
+          setExportEstimate({
+            sheetBytes: encoded.blob.size,
+            zipBytes: zipBlob.size,
+            jsonBytes: jsonBlob.size,
+            cssBytes: cssBlob.size,
+            isCalculating: false,
+            progress: 100,
+            stageLabel: "Size ready",
+            error: null,
+          });
+        } catch (err) {
+          if (cancelled) return;
+          setExportEstimate((prev) => ({
+            ...prev,
+            isCalculating: false,
+            progress: 0,
+            stageLabel: "",
+            error: err instanceof Error ? err.message : "Could not calculate output size.",
+          }));
+        }
+      })();
+    }, 160);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [frames, layout, config, sheetName, animations, sheetKey, zipKey, isSizeCalculationSuspended]);
+
   const downloadSheetImage = React.useCallback(async () => {
     if (frames.length === 0) return;
     setIsExporting(true);
     try {
-      const encoded = await exportSpriteSheetImage(frames, layout, config);
+      const cached =
+        preparedExportRef.current?.sheetKey === sheetKey
+          ? preparedExportRef.current.encoded
+          : null;
+      const encoded = cached ?? (await exportSpriteSheetImage(frames, layout, config));
       const filename = buildSpriteSheetFilename(sheetName, config.outputFormat);
       triggerDownload(encoded.blob, filename);
     } finally {
       setIsExporting(false);
     }
-  }, [frames, layout, config, sheetName]);
+  }, [frames, layout, config, sheetName, sheetKey]);
 
   const downloadAtlasJson = React.useCallback(() => {
     if (frames.length === 0) return;
@@ -561,8 +754,16 @@ export function useSpriteSheet() {
     if (frames.length === 0) return;
     setIsExporting(true);
     try {
-      const encoded = await exportSpriteSheetImage(frames, layout, config);
       const cleanStem = sheetName.trim() || "sprite-sheet";
+      if (preparedExportRef.current?.zipKey === zipKey) {
+        triggerDownload(preparedExportRef.current.zipBlob, `${cleanStem}-bundle.zip`);
+        return;
+      }
+
+      const encoded =
+        preparedExportRef.current?.sheetKey === sheetKey
+          ? preparedExportRef.current.encoded
+          : await exportSpriteSheetImage(frames, layout, config);
       const sheetFile = buildSpriteSheetFilename(cleanStem, config.outputFormat);
       const atlasJson = generateSpriteAtlasJson(layout, sheetFile, animations);
       const cssMap = generateSpriteCss(layout, sheetFile);
@@ -584,7 +785,7 @@ export function useSpriteSheet() {
     } finally {
       setIsExporting(false);
     }
-  }, [frames, layout, config, sheetName, animations]);
+  }, [frames, layout, config, sheetName, animations, sheetKey, zipKey]);
 
   return {
     config,
@@ -623,6 +824,9 @@ export function useSpriteSheet() {
       setRejections((prev) => prev.filter((r) => r.id !== id)),
     dismissAllRejections: () => setRejections([]),
     isExporting,
+    exportEstimate,
+    setSizeCalculationSuspended,
+    isSizeCalculationSuspended,
     downloadSheetImage,
     downloadAtlasJson,
     downloadCssMap,

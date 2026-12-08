@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { formatBytes } from "@/lib/utilities/format";
+import { formatFileSizeKbMb } from "@/lib/utilities/format";
 import type { ExtractedFrameItem } from "../types";
 
 export interface ExtractedFramesGalleryProps {
@@ -67,11 +67,15 @@ export function ExtractedFramesGallery({
             </Badge>
           ) : null}
           <span className="font-mono text-xs text-muted-foreground">
-            {formatBytes(totalBytes)}
+            {formatFileSizeKbMb(totalBytes)}
           </span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">
+            Total ZIP size:{" "}
+            <strong className="text-foreground">{formatFileSizeKbMb(totalBytes)}</strong>
+          </span>
           <Button type="button" variant="ghost" size="sm" onClick={onClearFrames}>
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Clear</span>
@@ -128,7 +132,7 @@ export function ExtractedFramesGallery({
                       #{String(frame.index).padStart(2, "0")} • {frame.timestampSec.toFixed(2)}s
                     </p>
                     <p className="truncate font-mono text-[10px] text-white/75">
-                      {frame.width}×{frame.height} • {formatBytes(frame.sizeBytes)}
+                      {frame.width}×{frame.height} • {formatFileSizeKbMb(frame.sizeBytes)}
                     </p>
                   </div>
                   <button

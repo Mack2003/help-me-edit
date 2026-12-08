@@ -63,6 +63,9 @@ export function SpriteSheetStudio() {
     dismissRejection,
     dismissAllRejections,
     isExporting,
+    exportEstimate,
+    setSizeCalculationSuspended,
+    isSizeCalculationSuspended,
     downloadSheetImage,
     downloadAtlasJson,
     downloadCssMap,
@@ -82,6 +85,10 @@ export function SpriteSheetStudio() {
     onFinalizeSerial: markAutoSerialSorted,
     onFramesGenerated: handleAutoFramesReady,
   });
+
+  React.useEffect(() => {
+    setSizeCalculationSuspended(auto.isRunning);
+  }, [auto.isRunning, setSizeCalculationSuspended]);
 
   const combinedRejections =
     mode === "auto-video" ? [...auto.rejections, ...rejections] : rejections;
@@ -330,6 +337,8 @@ export function SpriteSheetStudio() {
               frameCount={frames.length}
               sheetName={sheetName}
               isExporting={isExporting}
+              exportEstimate={exportEstimate}
+              isSizeCalculationSuspended={isSizeCalculationSuspended}
               sticky={mode === "manual"}
               onUpdateConfig={updateConfig}
               onChangeSheetName={setSheetName}

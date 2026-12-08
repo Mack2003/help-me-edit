@@ -15,7 +15,11 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ImageStudioJob } from "@/features/images/hooks/useImageStudio";
-import { formatBytes, formatSizeDelta } from "@/lib/utilities/format";
+import {
+  formatBytes,
+  formatFileSizeKbMb,
+  formatSizeDelta,
+} from "@/lib/utilities/format";
 import type { JobStatus, MediaJob } from "@/types/media";
 
 export interface ImageProcessingGalleryProps {
@@ -346,8 +350,8 @@ export function ImageProcessingGallery({
                           {res.outputName}
                         </p>
                         <div className="mt-1 flex items-center justify-between gap-1.5 text-[10px] text-white/85">
-                          <span className="font-mono tabular-nums">
-                            {formatBytes(res.sizeBytes)}
+                          <span className="truncate font-mono tabular-nums">
+                            File size: {formatFileSizeKbMb(res.sizeBytes)}
                           </span>
                           {delta ? (
                             <span

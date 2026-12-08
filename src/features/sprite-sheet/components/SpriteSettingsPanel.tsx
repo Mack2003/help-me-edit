@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
@@ -17,6 +18,8 @@ import type {
   SpriteLayoutMode,
   SpriteSheetConfig,
 } from "@/lib/media/spriteSheet";
+import { formatFileSizeKbMb } from "@/lib/utilities/format";
+import type { SpriteExportEstimate } from "../hooks/useSpriteSheet";
 
 export interface SpriteSettingsPanelProps {
   config: SpriteSheetConfig;
@@ -24,6 +27,8 @@ export interface SpriteSettingsPanelProps {
   frameCount: number;
   sheetName: string;
   isExporting: boolean;
+  exportEstimate: SpriteExportEstimate;
+  isSizeCalculationSuspended?: boolean;
   onUpdateConfig: (patch: Partial<SpriteSheetConfig>) => void;
   onChangeSheetName: (name: string) => void;
   onDownloadSheet: () => void;
@@ -51,6 +56,8 @@ export function SpriteSettingsPanel({
   frameCount,
   sheetName,
   isExporting,
+  exportEstimate,
+  isSizeCalculationSuspended = false,
   onUpdateConfig,
   onChangeSheetName,
   onDownloadSheet,
@@ -59,6 +66,8 @@ export function SpriteSettingsPanel({
   onDownloadZip,
   sticky = true,
 }: SpriteSettingsPanelProps) {
+  const isCalculatingSize = exportEstimate.isCalculating || isSizeCalculationSuspended;
+  const isSheetDownloadDisabled = frameCount === 0 || isExporting || isCalculatingSize;
   return (
     <Card className={sticky ? "lg:sticky lg:top-20" : undefined}>
       <CardHeader className="pb-3">
@@ -400,14 +409,76 @@ export function SpriteSettingsPanel({
             </div>
           ) : null}
 
+          {frameCount > 0 ? (
+            isSizeCalculationSuspended ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-lg border border-border bg-surface-elevated/60 px-3 py-2 text-xs text-muted-foreground"
+              >
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" aria-hidden="true" />
+                <span>Waiting for Auto Pipeline before calculating file size...</span>
+              </div>
+            ) : exportEstimate.isCalculating ? (
+              <div
+                role="status"
+                aria-live="polite"
+                aria-label="Calculating sprite sheet file size"
+                className="space-y-1.5 rounded-lg border border-primary/30 bg-primary/8 px-3 py-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+                    <Loader2
+                      className="h-3.5 w-3.5 shrink-0 animate-spin text-primary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {exportEstimate.stageLabel || "Calculating file size..."}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono tabular-nums text-primary">
+                    {exportEstimate.progress}%
+                  </span>
+                </div>
+                <Progress
+                  value={exportEstimate.progress}
+                  label="Calculating sprite sheet output file size"
+                />
+              </div>
+            ) : exportEstimate.sheetBytes !== null ? (
+              <div
+                aria-live="polite"
+                aria-label="Downloadable sprite sheet file size"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-elevated/70 px-3 py-2 text-xs"
+              >
+                <span className="text-muted-foreground">
+                  {config.outputFormat.toUpperCase()} Size:{" "}
+                  <strong className="font-mono tabular-nums text-foreground">
+                    {formatFileSizeKbMb(exportEstimate.sheetBytes)}
+                  </strong>
+                </span>
+                {exportEstimate.zipBytes !== null ? (
+                  <span className="text-muted-foreground">
+                    ZIP Total:{" "}
+                    <strong className="font-mono tabular-nums text-foreground">
+                      {formatFileSizeKbMb(exportEstimate.zipBytes)}
+                    </strong>
+                  </span>
+                ) : null}
+              </div>
+            ) : exportEstimate.error ? (
+              <p className="text-[11px] text-amber-500">{exportEstimate.error}</p>
+            ) : null
+          ) : null}
+
           <Button
             type="button"
             size="lg"
             className="w-full"
-            disabled={frameCount === 0 || isExporting}
+            disabled={isSheetDownloadDisabled}
             onClick={onDownloadSheet}
           >
-            {isExporting ? (
+            {isExporting || isCalculatingSize ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
               <Download className="h-4 w-4" aria-hidden="true" />
@@ -422,6 +493,11 @@ export function SpriteSettingsPanel({
               size="sm"
               disabled={frameCount === 0}
               onClick={onDownloadAtlas}
+              title={
+                exportEstimate.jsonBytes !== null
+                  ? `JSON Atlas (${formatFileSizeKbMb(exportEstimate.jsonBytes)})`
+                  : "Download JSON Atlas"
+              }
             >
               <FileJson className="h-3.5 w-3.5" aria-hidden="true" />
               <span>JSON</span>
@@ -432,6 +508,11 @@ export function SpriteSettingsPanel({
               size="sm"
               disabled={frameCount === 0}
               onClick={onDownloadCss}
+              title={
+                exportEstimate.cssBytes !== null
+                  ? `CSS Sprites (${formatFileSizeKbMb(exportEstimate.cssBytes)})`
+                  : "Download CSS Map"
+              }
             >
               <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>CSS</span>
@@ -440,8 +521,13 @@ export function SpriteSettingsPanel({
               type="button"
               variant="secondary"
               size="sm"
-              disabled={frameCount === 0 || isExporting}
+              disabled={isSheetDownloadDisabled}
               onClick={onDownloadZip}
+              title={
+                exportEstimate.zipBytes !== null
+                  ? `Download ZIP bundle (${formatFileSizeKbMb(exportEstimate.zipBytes)})`
+                  : "Download ZIP bundle"
+              }
             >
               <Archive className="h-3.5 w-3.5" aria-hidden="true" />
               <span>ZIP</span>

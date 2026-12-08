@@ -18,7 +18,7 @@ import { MediaMetadataPill } from "@/components/media/MediaMetadataPill";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { formatBytes, formatSizeDelta } from "@/lib/utilities/format";
+import { formatFileSizeKbMb, formatSizeDelta } from "@/lib/utilities/format";
 import type { JobStatus, MediaJob, MediaKind } from "@/types/media";
 
 export interface QueueItemCardProps {
@@ -151,8 +151,9 @@ export function QueueItemCard({
         <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-elevated px-3 py-2 text-xs">
           <span className="text-muted-foreground">Output:</span>
           <span className="font-medium text-foreground">{job.result.outputName}</span>
-          <span className="font-mono tabular-nums text-foreground">
-            {formatBytes(job.result.sizeBytes)}
+          <span className="text-muted-foreground">· File size:</span>
+          <span className="font-mono font-medium tabular-nums text-foreground">
+            {formatFileSizeKbMb(job.result.sizeBytes)}
           </span>
           {delta ? (
             <Badge variant={delta.percentChange <= 0 ? "success" : "neutral"}>
