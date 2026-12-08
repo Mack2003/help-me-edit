@@ -375,9 +375,9 @@ export function SpriteSettingsPanel({
                   });
                 }}
               >
+                <option value="webp">WebP (Default · Alpha + Small)</option>
                 <option value="png">PNG (Lossless Alpha)</option>
-                <option value="webp">WebP (Alpha + Small)</option>
-                <option value="avif">AVIF (Next-Gen)</option>
+                <option value="avif">AVIF (Next-Gen Alpha)</option>
                 <option value="jpeg">JPEG (Opaque)</option>
               </Select>
             </div>

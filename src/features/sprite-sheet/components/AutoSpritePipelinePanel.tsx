@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
+import { MAX_SAFE_EXTRACTED_FRAMES } from "@/features/frame-extractor/services/frameExtractorEngine";
 import type { VideoSourceMetadata } from "@/features/frame-extractor/types";
 import {
   FRAME_ASPECT_PRESETS,
@@ -31,6 +32,7 @@ import {
 import {
   formatUniformSpriteFrameName,
   type AutoSpriteConfig,
+  type AutoSpriteFrameCalculation,
   type AutoSpritePortionMode,
   type AutoSpriteProgressState,
 } from "../services/autoSpritePipeline";
@@ -40,6 +42,7 @@ export interface AutoSpritePipelinePanelProps {
   videoMeta: VideoSourceMetadata | null;
   currentTimestampSec: number;
   targetGeometry: ComputedFrameGeometry | null;
+  frameCalculation: AutoSpriteFrameCalculation;
   estimatedFrameCount: number;
   progressState: AutoSpriteProgressState;
   isProbing: boolean;
@@ -105,6 +108,7 @@ export function AutoSpritePipelinePanel({
   videoMeta,
   currentTimestampSec,
   targetGeometry,
+  frameCalculation,
   estimatedFrameCount,
   progressState,
   isProbing,
@@ -533,17 +537,51 @@ export function AutoSpritePipelinePanel({
               <Input
                 id="auto-max-frames"
                 type="number"
-                min={2}
-                max={120}
+                min={1}
+                max={MAX_SAFE_EXTRACTED_FRAMES}
                 value={config.maxFramesLimit}
                 onChange={(e) =>
                   onUpdateConfig({
-                    maxFramesLimit: Math.max(2, Math.min(120, Number(e.target.value) || 24)),
+                    maxFramesLimit: Math.max(
+                      1,
+                      Math.min(
+                        MAX_SAFE_EXTRACTED_FRAMES,
+                        Math.round(Number(e.target.value) || 1)
+                      )
+                    ),
                   })
                 }
                 className="h-8 font-mono text-xs"
               />
             </div>
+          </div>
+
+          {/* Clear one-row live calculation overview: FPS × selected seconds = calculated frames */}
+          <div
+            aria-live="polite"
+            aria-label="Calculated frame extraction overview"
+            title={`${config.framesPerSecond} fps × ${frameCalculation.selectedSeconds.toFixed(
+              2
+            )}s selected = ${estimatedFrameCount} frames (Max Frames auto-updated to ${
+              config.maxFramesLimit
+            })`}
+            className="flex items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/8 px-2.5 py-1.5 font-mono text-[11px] tabular-nums"
+          >
+            <span className="truncate text-muted-foreground">
+              <strong className="text-foreground">{config.framesPerSecond} fps</strong>
+              {" × "}
+              <strong className="text-foreground">
+                {frameCalculation.selectedSeconds.toFixed(2)}s
+              </strong>
+              {videoMeta && config.maxFramesLimit < frameCalculation.calculatedFrames
+                ? ` · max ${config.maxFramesLimit}`
+                : frameCalculation.isAtSafeCeiling
+                ? ` · max ${MAX_SAFE_EXTRACTED_FRAMES}`
+                : ""}
+            </span>
+            <span className="shrink-0 font-semibold text-primary">
+              = {estimatedFrameCount} {estimatedFrameCount === 1 ? "frame" : "frames"}
+            </span>
           </div>
 
           <div className="space-y-1">

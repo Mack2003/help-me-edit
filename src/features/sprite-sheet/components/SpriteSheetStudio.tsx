@@ -310,6 +310,7 @@ export function SpriteSheetStudio() {
                 videoMeta={auto.videoMeta}
                 currentTimestampSec={auto.currentTimestampSec}
                 targetGeometry={auto.targetGeometry}
+                frameCalculation={auto.frameCalculation}
                 estimatedFrameCount={auto.estimatedFrameCount}
                 progressState={auto.progressState}
                 isProbing={auto.isProbing}

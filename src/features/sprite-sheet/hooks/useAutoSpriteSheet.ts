@@ -16,6 +16,7 @@ import {
 } from "@/lib/media/frameTransform";
 import { ObjectUrlRegistry } from "@/lib/utilities/urlRegistry";
 import {
+  calculateAutoSpriteFrameEstimate,
   DEFAULT_AUTO_SPRITE_CONFIG,
   runAutoSpritePipeline,
   type AutoSpriteConfig,
@@ -23,6 +24,14 @@ import {
   type AutoSpriteFrameStatus,
   type AutoSpriteProgressState,
 } from "../services/autoSpritePipeline";
+
+const RECALC_MAX_FRAMES_KEYS: ReadonlyArray<keyof AutoSpriteConfig> = [
+  "framesPerSecond",
+  "startSec",
+  "endSec",
+  "portionMode",
+  "fixedWindowSec",
+];
 
 export interface AutoSpriteLiveFrame {
   index: number;
@@ -98,9 +107,24 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     };
   }, [getRegistry, getLiveRegistry]);
 
-  const updateConfig = React.useCallback((patch: Partial<AutoSpriteConfig>) => {
-    setConfig((prev) => ({ ...prev, ...patch }));
-  }, []);
+  const updateConfig = React.useCallback(
+    (patch: Partial<AutoSpriteConfig>) => {
+      const durationSec = videoMeta?.durationSec ?? 0;
+      setConfig((prev) => {
+        const next: AutoSpriteConfig = { ...prev, ...patch };
+        const shouldSyncMax =
+          durationSec > 0 &&
+          !("maxFramesLimit" in patch) &&
+          RECALC_MAX_FRAMES_KEYS.some((key) => key in patch);
+        if (shouldSyncMax) {
+          const calc = calculateAutoSpriteFrameEstimate(durationSec, next);
+          next.maxFramesLimit = calc.effectiveMaxFrames;
+        }
+        return next;
+      });
+    },
+    [videoMeta?.durationSec]
+  );
 
   const updateTransform = React.useCallback(
     (patch: Partial<FrameTransformConfig>) => {
@@ -152,11 +176,18 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
         );
         setVideoMeta(meta);
         setCurrentTimestampSec(0);
-        setConfig((prev) => ({
-          ...prev,
-          startSec: 0,
-          endSec: Number(meta.durationSec.toFixed(2)),
-        }));
+        setConfig((prev) => {
+          const next: AutoSpriteConfig = {
+            ...prev,
+            startSec: 0,
+            endSec: Number(meta.durationSec.toFixed(2)),
+          };
+          const calc = calculateAutoSpriteFrameEstimate(meta.durationSec, next);
+          return {
+            ...next,
+            maxFramesLimit: calc.effectiveMaxFrames,
+          };
+        });
       } catch (err) {
         setErrorMessage(
           err instanceof Error ? err.message : "Failed to inspect uploaded video."
@@ -222,12 +253,19 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
       const safeStart = Math.max(0, Math.min(dur, Number(startSec.toFixed(2))));
       const safeEnd = Math.max(safeStart, Math.min(dur, Number(endSec.toFixed(2))));
       const isFull = safeStart <= 0.01 && Math.abs(safeEnd - dur) <= 0.04;
-      setConfig((prev) => ({
-        ...prev,
-        portionMode: isFull ? "full" : "custom",
-        startSec: safeStart,
-        endSec: safeEnd,
-      }));
+      setConfig((prev) => {
+        const next: AutoSpriteConfig = {
+          ...prev,
+          portionMode: isFull ? "full" : "custom",
+          startSec: safeStart,
+          endSec: safeEnd,
+        };
+        if (dur > 0) {
+          const calc = calculateAutoSpriteFrameEstimate(dur, next);
+          next.maxFramesLimit = calc.effectiveMaxFrames;
+        }
+        return next;
+      });
     },
     [videoMeta?.durationSec]
   );
@@ -347,6 +385,11 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     });
   }, [getRegistry, getLiveRegistry]);
 
+  const frameCalculation = React.useMemo(
+    () => calculateAutoSpriteFrameEstimate(videoMeta?.durationSec ?? 0, config),
+    [videoMeta?.durationSec, config]
+  );
+
   const estimatedFrameCount = videoMeta
     ? computeExtractionTimestamps(videoMeta.durationSec, {
         cadenceMode: "fps",
@@ -382,6 +425,7 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
       progressState.stage === "cropping-extracting" ||
       progressState.stage === "removing-bg" ||
       progressState.stage === "packing",
+    frameCalculation,
     estimatedFrameCount,
     targetGeometry,
     loadVideoFile,

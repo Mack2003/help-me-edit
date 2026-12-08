@@ -66,9 +66,9 @@ export const DEFAULT_SPRITE_SHEET_CONFIG: SpriteSheetConfig = {
   pixelated: false,
   alignAnimationsToNewRows: false,
   backgroundHex: "transparent",
-  outputFormat: "png",
+  outputFormat: "webp",
   quality: 92,
-  lossless: true,
+  lossless: false,
 };
 
 export interface SpriteBounds {

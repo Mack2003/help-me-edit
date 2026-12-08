@@ -62,11 +62,24 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       if (msg.type() === "error") errors.push(msg.text());
     });
 
+    // Stub external Google Tag Manager in offline test runner while keeping real script tags active
+    await page.route("https://www.googletagmanager.com/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/javascript",
+        body: "window.dataLayer = window.dataLayer || [];",
+      })
+    );
+
     // Desktop 1440px
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
     await expect(page).toHaveTitle(/Help me EDIT/i);
     await expect(page.getByRole("banner").getByText("Help me EDIT")).toBeVisible();
+    await expect(
+      page.locator('meta[name="google-site-verification"]')
+    ).toHaveAttribute("content", "YuCXxv_QY3cnKK6jmRjR-eZuR6lbViUAzfS3aOQ3CLE");
+    expect(await page.evaluate(() => Array.isArray(window.dataLayer))).toBe(true);
 
     const isolated = await page.evaluate(() => window.crossOriginIsolated);
     expect(isolated).toBe(true);
@@ -103,8 +116,8 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       "/brand/icon-192.png",
     ];
     for (const url of brandUrls) {
-      const status = await page.evaluate(async (u) => (await fetch(u)).status, url);
-      expect(status).toBe(200);
+      const response = await page.request.get(url);
+      expect(response.status()).toBe(200);
     }
 
     const seoChecks = await page.evaluate(() => ({
@@ -710,6 +723,17 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     await expect(page.getByText("red.png")).toBeVisible();
     await expect(page.getByText("blue.png")).toBeVisible();
 
+    // Verify Individual Sprite Frames tray collapses & expands cleanly
+    const trayToggle = page.getByRole("button", { name: /Individual Sprite Frames/i });
+    await expect(trayToggle).toHaveAttribute("aria-expanded", "true");
+    await trayToggle.click();
+    await expect(trayToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByText(/Collapsed · click heading to expand/i)).toBeVisible();
+    await expect(page.locator("#individual-sprite-frames-panel")).toBeHidden();
+    await trayToggle.click();
+    await expect(trayToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#individual-sprite-frames-panel")).toBeVisible();
+
     // Swap tile #1 (red) with tile #3 (blue)
     await page.getByRole("button", { name: "Swap frame 1" }).click();
     await page.getByRole("button", { name: "Swap frame 3" }).click();
@@ -735,15 +759,16 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       page.getByLabel("Sprite sheet canvas preview").getByText("204×68 px")
     ).toBeVisible();
 
-    // Verify PNG download signature & ZIP bundle containing PNG + JSON Atlas + CSS
-    const [pngDownload] = await Promise.all([
+    // Verify default WEBP download signature & ZIP bundle containing WebP + JSON Atlas + CSS
+    await expect(page.locator("#sprite-export-format")).toHaveValue("webp");
+    const [webpDownload] = await Promise.all([
       page.waitForEvent("download"),
-      page.getByRole("button", { name: /Download Sprite Sheet \(PNG\)/i }).click(),
+      page.getByRole("button", { name: /Download Sprite Sheet \(WEBP\)/i }).click(),
     ]);
-    const pngPath = await pngDownload.path();
-    const pngBytes = fs.readFileSync(pngPath!);
-    expect(pngBytes[0]).toBe(0x89);
-    expect(String.fromCharCode(...pngBytes.slice(1, 4))).toBe("PNG");
+    const webpPath = await webpDownload.path();
+    const webpBytes = fs.readFileSync(webpPath!);
+    expect(String.fromCharCode(...webpBytes.slice(0, 4))).toBe("RIFF");
+    expect(String.fromCharCode(...webpBytes.slice(8, 12))).toBe("WEBP");
 
     const [zipDownload] = await Promise.all([
       page.waitForEvent("download"),
@@ -754,10 +779,23 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     expect(Object.keys(unzipped).sort()).toEqual([
       "sprite-sheet-atlas.json",
       "sprite-sheet.css",
-      "sprite-sheet.png",
+      "sprite-sheet.webp",
     ]);
     const atlas = JSON.parse(Buffer.from(unzipped["sprite-sheet-atlas.json"]!).toString("utf-8"));
+    expect(atlas.meta.image).toBe("sprite-sheet.webp");
     expect(atlas.meta.size).toEqual({ w: 204, h: 68 });
+
+    // Verify user can switch output format to PNG and download valid PNG sprite sheet
+    await page.locator("#sprite-export-format").selectOption("png");
+    const [pngDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: /Download Sprite Sheet \(PNG\)/i }).click(),
+    ]);
+    const pngPath = await pngDownload.path();
+    const pngBytes = fs.readFileSync(pngPath!);
+    expect(pngBytes[0]).toBe(0x89);
+    expect(String.fromCharCode(...pngBytes.slice(1, 4))).toBe("PNG");
+    await page.locator("#sprite-export-format").selectOption("webp");
 
     // Clear and test bulk upload with mixed text & out-of-order serial numbers (0102, 03, 50, 042, 30)
     await page.getByRole("button", { name: /^Clear$/i }).click();
@@ -886,6 +924,12 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     await expect(page.getByText(/Portion: 0\.00s – 0\.50s/i)).toBeVisible();
 
     await page.getByRole("button", { name: /^2x$/i }).click();
+    // Verify clear one-row output & automatic Max Frames sync
+    const formulaOverview = page.getByLabel("Calculated frame extraction overview");
+    await expect(formulaOverview).toContainText("2 fps × 0.50s");
+    await expect(formulaOverview).toContainText("= 2 frames");
+    await expect(page.locator("#auto-max-frames")).toHaveValue("2");
+
     await page
       .getByRole("button", { name: /Generate Auto Sprite Sheet/i })
       .click();
@@ -912,14 +956,14 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     expect(frameNames[0]).toMatch(/^sprite_frame_0001_/);
     expect(frameNames[1]).toMatch(/^sprite_frame_0002_/);
 
-    const [pngDownload] = await Promise.all([
+    const [webpDownload] = await Promise.all([
       page.waitForEvent("download"),
-      page.getByRole("button", { name: /Download Sprite Sheet \(PNG\)/i }).click(),
+      page.getByRole("button", { name: /Download Sprite Sheet \(WEBP\)/i }).click(),
     ]);
-    const pngPath = await pngDownload.path();
-    const pngBytes = fs.readFileSync(pngPath!);
-    expect(pngBytes[0]).toBe(0x89);
-    expect(String.fromCharCode(...pngBytes.slice(1, 4))).toBe("PNG");
+    const webpPath = await webpDownload.path();
+    const webpBytes = fs.readFileSync(webpPath!);
+    expect(String.fromCharCode(...webpBytes.slice(0, 4))).toBe("RIFF");
+    expect(String.fromCharCode(...webpBytes.slice(8, 12))).toBe("WEBP");
 
     expect(errors).toEqual([]);
   });

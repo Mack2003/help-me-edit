@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  calculateAutoSpriteFrameEstimate,
   DEFAULT_AUTO_SPRITE_CONFIG,
   formatUniformSpriteFrameName,
 } from "@/features/sprite-sheet/services/autoSpritePipeline";
@@ -18,6 +19,7 @@ import {
 
 describe("Sprite Sheet Geometry & Packing", () => {
   it("computes Auto Grid balanced dimensions for uneven sprite counts", () => {
+    expect(DEFAULT_SPRITE_SHEET_CONFIG.outputFormat).toBe("webp");
     const frames = Array.from({ length: 5 }, (_, i) => ({
       id: `f${i}`,
       name: `hero-${i}.png`,
@@ -342,5 +344,38 @@ describe("Filename Serial Detection & Auto-Ordering", () => {
     expect(arrangedClips.items[19]!.name).toBe("clip1_20.png");
     expect(arrangedClips.items[20]!.name).toBe("clip2_1.png");
     expect(arrangedClips.items[39]!.name).toBe("clip2_20.png");
+  });
+
+  it("calculates selected seconds, frame count, and auto-synced max frames cleanly", () => {
+    const estimate = calculateAutoSpriteFrameEstimate(5.71, {
+      framesPerSecond: 8,
+      startSec: 0,
+      endSec: 5.71,
+      maxFramesLimit: 120,
+    });
+    expect(estimate.selectedSeconds).toBe(5.71);
+    expect(estimate.calculatedFrames).toBe(46);
+    expect(estimate.effectiveMaxFrames).toBe(46);
+    expect(estimate.isAtSafeCeiling).toBe(false);
+
+    const portionEstimate = calculateAutoSpriteFrameEstimate(5.71, {
+      framesPerSecond: 2,
+      startSec: 1.0,
+      endSec: 1.5,
+      maxFramesLimit: 46,
+    });
+    expect(portionEstimate.selectedSeconds).toBe(0.5);
+    expect(portionEstimate.calculatedFrames).toBe(2);
+    expect(portionEstimate.effectiveMaxFrames).toBe(2);
+
+    const safeCeiling = calculateAutoSpriteFrameEstimate(60, {
+      framesPerSecond: 10,
+      startSec: 0,
+      endSec: 60,
+      maxFramesLimit: 24,
+    });
+    expect(safeCeiling.calculatedFrames).toBe(300);
+    expect(safeCeiling.effectiveMaxFrames).toBe(300);
+    expect(safeCeiling.isAtSafeCeiling).toBe(true);
   });
 });

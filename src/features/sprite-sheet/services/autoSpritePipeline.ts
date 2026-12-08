@@ -2,7 +2,9 @@ import { sanitizeFilename } from "@/lib/archive/sanitizeFilename";
 import type { FrameTransformConfig } from "@/lib/media/frameTransform";
 import { sortItemsByFilenameSerial } from "@/lib/media/spriteSheet";
 import {
+  computeExtractionTimestamps,
   extractFramesFromVideo,
+  MAX_SAFE_EXTRACTED_FRAMES,
   type RawExtractedFrameOutput,
 } from "@/features/frame-extractor/services/frameExtractorEngine";
 import type {
@@ -110,6 +112,64 @@ export function formatUniformSpriteFrameName(
   const seq = String(Math.max(1, Math.round(index))).padStart(4, "0");
   const ts = Math.max(0, timestampSec).toFixed(2).replace(".", "-");
   return `${safePrefix}_${seq}_${ts}s.png`;
+}
+
+export interface AutoSpriteFrameCalculation {
+  selectedSeconds: number;
+  calculatedFrames: number;
+  effectiveMaxFrames: number;
+  isAtSafeCeiling: boolean;
+}
+
+/**
+ * Computes the selected clip duration in seconds and exact calculated frame count
+ * for a given FPS + trim window, returning the auto-synced Max Frames value.
+ */
+export function calculateAutoSpriteFrameEstimate(
+  durationSec: number,
+  config: Pick<AutoSpriteConfig, "framesPerSecond" | "startSec" | "endSec" | "maxFramesLimit">
+): AutoSpriteFrameCalculation {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    return {
+      selectedSeconds: 0,
+      calculatedFrames: 0,
+      effectiveMaxFrames: Math.max(
+        1,
+        Math.min(MAX_SAFE_EXTRACTED_FRAMES, config.maxFramesLimit || 24)
+      ),
+      isAtSafeCeiling: false,
+    };
+  }
+
+  const safeStart = Math.max(0, Math.min(durationSec, config.startSec));
+  const rawEnd = config.endSec > safeStart ? config.endSec : durationSec;
+  const safeEnd = Math.max(safeStart, Math.min(durationSec, rawEnd));
+  const selectedSeconds = Math.max(0, Number((safeEnd - safeStart).toFixed(2)));
+
+  const fps = Math.max(0.1, Math.min(60, config.framesPerSecond || 1));
+  const rawStepCount = Math.floor((safeEnd - safeStart + 1e-6) * fps) + 1;
+
+  const calculatedTimestamps = computeExtractionTimestamps(durationSec, {
+    cadenceMode: "fps",
+    framesPerSecond: config.framesPerSecond,
+    startSec: safeStart,
+    endSec: safeEnd,
+    currentTimestampSec: 0,
+    maxFramesLimit: MAX_SAFE_EXTRACTED_FRAMES,
+  });
+
+  const calculatedFrames = calculatedTimestamps.length;
+  const effectiveMaxFrames = Math.max(
+    1,
+    Math.min(MAX_SAFE_EXTRACTED_FRAMES, calculatedFrames)
+  );
+
+  return {
+    selectedSeconds,
+    calculatedFrames,
+    effectiveMaxFrames,
+    isAtSafeCeiling: rawStepCount > MAX_SAFE_EXTRACTED_FRAMES,
+  };
 }
 
 /**

@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   ArrowLeftRight,
   ArrowUpDown,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -52,6 +53,7 @@ export function SpriteFrameTray({
   onClearFrames,
 }: SpriteFrameTrayProps) {
   const [dragIndex, setDragIndex] = React.useState<number | null>(null);
+  const [isCollapsed, setIsCollapsed] = React.useState(false);
 
   if (frames.length === 0) return null;
 
@@ -61,11 +63,36 @@ export function SpriteFrameTray({
       aria-label="Sprite frames tray"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Individual Sprite Frames</h2>
-          <Badge variant="neutral" className="font-mono">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-sm font-semibold text-foreground">
+            <button
+              type="button"
+              onClick={() => setIsCollapsed((prev) => !prev)}
+              aria-expanded={!isCollapsed}
+              aria-controls="individual-sprite-frames-panel"
+              title={
+                isCollapsed
+                  ? "Expand individual sprite frames"
+                  : "Collapse individual sprite frames"
+              }
+              className="inline-flex items-center gap-1.5 text-left transition-colors hover:text-primary cursor-pointer"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              )}
+              <span>Individual Sprite Frames</span>
+            </button>
+          </h2>
+          <Badge variant="neutral" className="font-mono tabular-nums">
             {frames.length}
           </Badge>
+          {isCollapsed ? (
+            <span className="text-[11px] text-muted-foreground">
+              Collapsed · click heading to expand
+            </span>
+          ) : null}
           {serialSortNotice ? (
             <Badge variant="success" className="text-[11px]">
               {serialSortNotice}
@@ -126,8 +153,12 @@ export function SpriteFrameTray({
         </div>
       </div>
 
-      {/* Responsive Frame Tiles Grid with Drag & Swap */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-5">
+      {/* Collapsible Responsive Frame Tiles Grid with Drag & Swap */}
+      {!isCollapsed ? (
+        <div
+          id="individual-sprite-frames-panel"
+          className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-5"
+        >
         {frames.map((frame, index) => {
           const isSelected = frame.id === selectedFrameId;
           const isSwapSource = swapSourceIndex === index;
@@ -259,7 +290,8 @@ export function SpriteFrameTray({
             </div>
           );
         })}
-      </div>
+        </div>
+      ) : null}
     </section>
   );
 }
