@@ -1,3 +1,4 @@
+import { detectFineDetailBackdropScene } from "@/lib/background-removal/maskMath";
 import type {
   ImageAnalysisCharacteristics,
   SubjectCategory,
@@ -259,6 +260,8 @@ export function analyseImageCharacteristics(
     suspectedCategory = "product-object";
   }
 
+  const fineDetailReport = detectFineDetailBackdropScene(rgba, width, height);
+
   return {
     width,
     height,
@@ -275,6 +278,7 @@ export function analyseImageCharacteristics(
     saturationMean,
     skinToneRatio,
     centerSaliency,
+    hasFineDetailSubject: fineDetailReport.isFineDetailScene,
     suspectedCategory,
   };
 }

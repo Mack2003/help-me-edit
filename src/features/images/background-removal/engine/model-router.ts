@@ -40,16 +40,21 @@ export function routeBackgroundRemovalStrategy(
   const analysis = analyseImageCharacteristics(rgba, width, height);
   const { suspectedCategory, borderUniformity, backdropType, fgBgSeparation } = analysis;
 
-  const hasUniformBackdrop = borderUniformity >= 0.86 && backdropType !== "none";
+  const hasUniformBackdrop =
+    (borderUniformity >= 0.82 && backdropType !== "none") ||
+    (analysis.borderInlierRatio >= 0.72 && analysis.borderInlierUniformity >= 0.84);
   const hasChromaKeyStrength =
     hasUniformBackdrop &&
     (backdropType === "green-screen" ||
       backdropType === "blue-screen" ||
       backdropType === "white" ||
-      backdropType === "black") &&
-    fgBgSeparation >= 0.12;
+      backdropType === "black" ||
+      Boolean(analysis.hasFineDetailSubject)) &&
+    fgBgSeparation >= 0.1;
 
-  const matteProfile = selectMatteProfile(suspectedCategory, hasChromaKeyStrength);
+  const matteProfile = analysis.hasFineDetailSubject
+    ? "illustration-sharp"
+    : selectMatteProfile(suspectedCategory, hasChromaKeyStrength);
   const lowMemoryDevice =
     device.deviceMemoryGb !== null && device.deviceMemoryGb > 0 && device.deviceMemoryGb < 4;
 
@@ -59,7 +64,27 @@ export function routeBackgroundRemovalStrategy(
   let primary: StrategySelection;
   let fallback: StrategySelection | null;
 
-  if (device.webGpu && !lowMemoryDevice) {
+  if (analysis.hasFineDetailSubject) {
+    primary = {
+      modelId: "chroma-only",
+      provider: "cpu",
+      dtype: "fp32",
+      matteProfile: "illustration-sharp",
+      useChromaFusion: true,
+      reason:
+        "Fine text/detail page detected: local adaptive backdrop extraction with sharp stroke preservation.",
+    };
+    fallback = device.webGpu && !lowMemoryDevice
+      ? {
+          modelId: "ormbg",
+          provider: "webgpu",
+          dtype: "fp16",
+          matteProfile: "illustration-sharp",
+          useChromaFusion: true,
+          reason: "WebGPU ORMBG fallback with chroma fusion.",
+        }
+      : null;
+  } else if (device.webGpu && !lowMemoryDevice) {
     // Verified fast & general high-resolution engine on WebGPU (3.7-5.2s @ 1024x1024)
     primary = {
       modelId: "ormbg",

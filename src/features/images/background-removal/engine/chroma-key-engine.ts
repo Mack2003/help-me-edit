@@ -1,3 +1,4 @@
+import { computeAdaptiveBackdropExclusionMask } from "@/lib/background-removal/maskMath";
 import type { ImageAnalysisCharacteristics } from "../types/background-removal";
 
 function perceptualDistance(
@@ -33,6 +34,12 @@ export function computeChromaKeyMask(
   height: number,
   analysis: ImageAnalysisCharacteristics
 ): Float32Array {
+  if (analysis.hasFineDetailSubject) {
+    return computeAdaptiveBackdropExclusionMask(rgba, width, height, {
+      fineDetailMode: true,
+    });
+  }
+
   const n = width * height;
   const [bgR, bgG, bgB] = analysis.dominantBorderRgb;
   const isGreenScreen = analysis.backdropType === "green-screen";

@@ -4,6 +4,7 @@ import {
   extractExteriorBgPalette,
   extractNormalizedLuma,
   guidedFilterMask,
+  morphExtremaFloat,
   nearestPaletteRgb,
   redmeanDistance,
   removeSmallForegroundIslands,
@@ -65,26 +66,43 @@ function applySelectiveBoundaryGuidedRefine(
   height: number,
   radius: number,
   eps: number,
-  sharpEdges: boolean
+  sharpEdges: boolean,
+  fineDetailMode = false
 ): Float32Array {
+  const definiteCore = morphExtremaFloat(
+    mask,
+    width,
+    height,
+    fineDetailMode || sharpEdges ? 1 : 2,
+    "erode"
+  );
   const guided = guidedFilterMask(mask, guideLuma, width, height, radius, eps);
   const n = mask.length;
   const out = new Float32Array(n);
+  const solidCoreThreshold = fineDetailMode ? 0.74 : 0.88;
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
       const orig = mask[i] ?? 0;
+      const core = definiteCore[i] ?? 0;
       const g = guided[i] ?? orig;
 
-      if (orig >= 0.96 || orig <= 0.03) {
-        out[i] = Math.abs(g - orig) < 0.08 ? orig : orig * 0.7 + g * 0.3;
+      // Strictly lock solid interior foreground to 1.0 (eliminates semi-transparent / faded body)
+      if (core >= 0.72 || orig >= solidCoreThreshold) {
+        out[i] = 1;
+        continue;
+      }
+      if (orig <= 0.03 && g <= 0.06) {
+        out[i] = 0;
         continue;
       }
 
-      let val = orig * 0.25 + g * 0.75;
+      let val = fineDetailMode ? orig * 0.75 + g * 0.25 : orig * 0.25 + g * 0.75;
       if (sharpEdges) {
-        val = val <= 0.16 ? 0 : val >= 0.86 ? 1 : (val - 0.16) / 0.7;
+        val = val <= 0.14 ? 0 : val >= 0.84 ? 1 : (val - 0.14) / 0.7;
+      } else if (val >= 0.88) {
+        val = 1;
       }
 
       // Suppress weak interior/edge background haze cleanly when pixel closely matches exterior backdrop
@@ -188,13 +206,15 @@ export function refineAlphaMatte(
   originalRgba: Uint8ClampedArray,
   width: number,
   height: number,
-  profile: MatteProfile
+  profile: MatteProfile,
+  hasFineDetailSubject = false
 ): RefinedMatteResult {
   const { cleaned, componentCount } = removeSmallForegroundIslands(
     rawMask,
     width,
     height,
-    profile === "illustration-sharp" ? 0.42 : 0.35
+    profile === "illustration-sharp" ? 0.42 : 0.35,
+    hasFineDetailSubject ? 2 : Math.max(24, Math.floor(width * height * 0.0008))
   );
 
   const exteriorPalette = extractExteriorBgPalette(
@@ -204,31 +224,35 @@ export function refineAlphaMatte(
     height
   );
 
-  const holeCleaned = cleanInteriorPocketsColorAware(
-    cleaned,
-    originalRgba,
-    width,
-    height,
-    exteriorPalette,
-    {
-      pocketThreshold: 0.62,
-      maxFillHolePixels:
-        profile === "product-crisp"
-          ? Math.max(64, Math.floor(width * height * 0.005))
-          : Math.max(32, Math.floor(width * height * 0.0025)),
-    }
-  );
+  const holeCleaned = hasFineDetailSubject
+    ? cleaned
+    : cleanInteriorPocketsColorAware(
+        cleaned,
+        originalRgba,
+        width,
+        height,
+        exteriorPalette,
+        {
+          pocketThreshold: 0.62,
+          maxFillHolePixels:
+            profile === "product-crisp"
+              ? Math.max(64, Math.floor(width * height * 0.005))
+              : Math.max(32, Math.floor(width * height * 0.0025)),
+        }
+      );
 
   const luma = extractNormalizedLuma(originalRgba, width, height);
 
-  const isSharp = profile === "illustration-sharp" || profile === "product-crisp";
-  const radius =
-    profile === "portrait-soft"
+  const isSharp =
+    hasFineDetailSubject || profile === "illustration-sharp" || profile === "product-crisp";
+  const radius = hasFineDetailSubject
+    ? 1
+    : profile === "portrait-soft"
       ? Math.max(4, Math.min(10, Math.round(Math.max(width, height) / 140)))
       : profile === "illustration-sharp"
         ? 2
         : 4;
-  const eps = profile === "portrait-soft" ? 0.004 : 0.0015;
+  const eps = hasFineDetailSubject || profile !== "portrait-soft" ? 0.0015 : 0.004;
 
   const refinedMask = applySelectiveBoundaryGuidedRefine(
     holeCleaned,
@@ -239,7 +263,8 @@ export function refineAlphaMatte(
     height,
     radius,
     eps,
-    isSharp
+    isSharp,
+    hasFineDetailSubject
   );
 
   const decontamStrength =

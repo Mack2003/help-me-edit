@@ -126,15 +126,20 @@ export async function processVideoFrame(
     }
   }
 
-  // Reconcile current-frame salient background boundary on chroma-key frames so
-  // fast moving objects never trap vacated green/blue background pixels inside prevMask
-  if (method === "chroma-key") {
-    const salient = computeBorderSalientFallbackMask(rgba, width, height);
-    for (let i = 0; i < rawOwnership.length; i++) {
-      if (nextFramesSinceKeyframe === 0) {
-        rawOwnership[i] = Math.max(rawOwnership[i] ?? 0, (salient[i] ?? 0) * 0.78);
-      } else if ((salient[i] ?? 0) === 0 && (rawOwnership[i] ?? 0) < 0.72) {
-        rawOwnership[i] = Math.min(rawOwnership[i] ?? 0, 0.25);
+  // Reconcile current-frame salient background boundary on chroma-key or fine-detail frames
+  // so moving objects never trap vacated pixels inside prevMask and strokes stay sharp at 1.0
+  const fineDetailMode = Boolean(bgInfo.hasFineDetailSubject);
+  if (method === "chroma-key" || fineDetailMode) {
+    const salient = computeBorderSalientFallbackMask(rgba, width, height, fineDetailMode);
+    if (fineDetailMode) {
+      rawOwnership = salient;
+    } else {
+      for (let i = 0; i < rawOwnership.length; i++) {
+        if (nextFramesSinceKeyframe === 0) {
+          rawOwnership[i] = Math.max(rawOwnership[i] ?? 0, salient[i] ?? 0);
+        } else if ((salient[i] ?? 0) === 0 && (rawOwnership[i] ?? 0) < 0.72) {
+          rawOwnership[i] = Math.min(rawOwnership[i] ?? 0, 0.25);
+        }
       }
     }
   }
@@ -150,7 +155,7 @@ export async function processVideoFrame(
 
   // Establish initial probability map depending on Mode A (AI) vs Mode B (Ownership-Protected Chroma)
   const workingProb =
-    method === "chroma-key"
+    method === "chroma-key" && !fineDetailMode
       ? applyOwnershipProtectedChromaKey(rgba, ownershipMask, width, height, {
           targetColorMode: controls.chromaColorMode,
           detectedBgRgb: bgInfo.dominantRgb,
@@ -158,19 +163,21 @@ export async function processVideoFrame(
           tolerance: controls.chromaTolerance,
           softness: controls.chromaSoftness,
           lightingVariation: bgInfo.lightingVariation,
+          fineDetailMode,
         })
       : ownershipMask;
 
-  // 3-zone trimap soft alpha matte
+  // 3-zone trimap soft alpha matte (locks solid foreground cores to 1.0; crisp in fine-detail/text mode)
   const matte = buildSoftAlphaMatte(
     workingProb,
     rgba,
     width,
     height,
-    controls.edgeRefinement
+    controls.edgeRefinement,
+    fineDetailMode
   );
 
-  // Speckle/hole cleanup + conservative feather + stationary-only temporal stabilization
+  // Speckle cleanup + color-aware hole handling + conservative feather + stationary stabilization
   const stabilizedAlpha = refineAndStabilizeEdges(
     matte.alpha,
     matte.trimapCore,
@@ -183,6 +190,7 @@ export async function processVideoFrame(
       currLuma,
       prevRgba: trackingState.prevRgba,
       currRgba: rgba,
+      preserveFineDetails: fineDetailMode,
     }
   );
 

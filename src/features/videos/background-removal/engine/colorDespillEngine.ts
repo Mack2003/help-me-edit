@@ -29,7 +29,7 @@ export function applyBoundaryColorDespill(
     const core = trimapCore[i] ?? 0;
 
     // Never despill opaque foreground interiors or fully transparent background
-    if (a <= 0.02 || core >= 0.96) continue;
+    if (a <= 0.02 || core >= 0.72) continue;
 
     const r = rgba[p] ?? 0;
     const g = rgba[p + 1] ?? 0;

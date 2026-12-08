@@ -7,6 +7,7 @@ export interface ChromaKeyParams {
   tolerance: number; // 0..100
   softness: number; // 0..100
   lightingVariation: number; // 0..1
+  fineDetailMode?: boolean;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -63,9 +64,11 @@ export function applyOwnershipProtectedChromaKey(
   const tolDist = 14 + (params.tolerance / 100) * 58 + lightingPad;
   const softSpan = Math.max(4, (params.softness / 100) * 34);
 
-  // Down-weight Y (brightness) so uneven green-screen shadows key consistently while
-  // normalized (Cb, Cr) hue/saturation cleanly separates red/yellow/blue subjects!
-  const lumaWeight = 0.14;
+  // Down-weight Y on chromatic screens so uneven green/blue shadows key cleanly,
+  // while keeping full luma weight on neutral/paper/black-or-white backdrops so
+  // dark ink or neutral tones on white paper NEVER erase!
+  const bgChromaMag = Math.hypot(keyCb - 128, keyCr - 128);
+  const lumaWeight = bgChromaMag >= 18 ? 0.14 : 0.95;
 
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     const owner = foregroundOwnership[i] ?? 0;
@@ -93,6 +96,10 @@ export function applyOwnershipProtectedChromaKey(
       chromaAlpha = 1;
     } else {
       chromaAlpha = (dist - tolDist) / softSpan;
+    }
+
+    if (params.fineDetailMode && chromaAlpha >= 0.78) {
+      chromaAlpha = 1;
     }
 
     // 2. Boundary transition zone (0.38 <= owner < 0.72): protect likely foreground tendrils

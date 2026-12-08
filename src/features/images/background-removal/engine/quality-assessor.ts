@@ -78,10 +78,12 @@ export function assessMatteQuality(
   const haloAnomalyScore =
     coreOpaque + semiEdge > 0 ? Math.min(1, semiEdge / Math.max(1, coreOpaque * 1.4)) : 1;
 
+  const isFineDetail = Boolean(analysis.hasFineDetailSubject);
   const warnings: string[] = [];
   let score = 100;
+  const minFgRatio = isFineDetail ? 0.002 : 0.008;
 
-  if (foregroundRatio < 0.008) {
+  if (foregroundRatio < minFgRatio) {
     score -= 65;
     warnings.push("Detected almost no foreground subject.");
   } else if (foregroundRatio > 0.985) {
@@ -94,7 +96,7 @@ export function assessMatteQuality(
     warnings.push("Residual background pixels detected near image perimeter.");
   }
 
-  if (interiorHoleRatio > 0.45) {
+  if (!isFineDetail && interiorHoleRatio > 0.45) {
     score -= Math.min(55, Math.round(interiorHoleRatio * 70));
     warnings.push("Hollow interior anomaly detected inside primary subject bounding box.");
   }
@@ -104,7 +106,7 @@ export function assessMatteQuality(
     warnings.push("Excessive halo ring anomaly relative to solid foreground mass.");
   }
 
-  if (componentCount > 12) {
+  if (!isFineDetail && componentCount > 12) {
     score -= Math.min(20, (componentCount - 12) * 2);
     warnings.push("High foreground fragmentation detected.");
   }
@@ -112,9 +114,9 @@ export function assessMatteQuality(
   const clampedScore = Math.max(0, Math.min(100, Math.round(score)));
   const passed =
     clampedScore >= 58 &&
-    foregroundRatio >= 0.008 &&
+    foregroundRatio >= minFgRatio &&
     foregroundRatio <= 0.985 &&
-    interiorHoleRatio <= 0.55;
+    (isFineDetail || interiorHoleRatio <= 0.55);
 
   return {
     score: clampedScore,

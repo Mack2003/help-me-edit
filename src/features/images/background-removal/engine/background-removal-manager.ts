@@ -90,7 +90,8 @@ async function runSingleStrategyAttempt(
     rgba,
     width,
     height,
-    strategy.matteProfile
+    strategy.matteProfile,
+    Boolean(decision.analysis.hasFineDetailSubject)
   );
 
   if (shouldCancel?.()) throw new DOMException("Job cancelled", "AbortError");

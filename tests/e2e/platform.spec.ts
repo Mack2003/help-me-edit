@@ -473,6 +473,113 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Video Studio removes paper background while keeping thin letters, i-dots, and hollow O-counters crisp & opaque", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+
+    await page.goto("/video-tools");
+    await page.waitForSelector('input[type="file"]');
+
+    const textWebmPath = path.join(FIXTURE_DIR, "text-page-e2e.webm");
+    const textBase64 = await page.evaluate(async () => {
+      const c = document.createElement("canvas");
+      c.width = 256;
+      c.height = 160;
+      const ctx = c.getContext("2d")!;
+      const stream = c.captureStream(12);
+      const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
+        ? "video/webm;codecs=vp8"
+        : "video/webm";
+      const rec = new MediaRecorder(stream, { mimeType: mime });
+      const chunks: Blob[] = [];
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      const done = new Promise<string>((resolve) => {
+        rec.onstop = async () => {
+          const buf = new Uint8Array(
+            await new Blob(chunks, { type: "video/webm" }).arrayBuffer()
+          );
+          let s = "";
+          for (let i = 0; i < buf.length; i += 1) s += String.fromCharCode(buf[i]!);
+          resolve(btoa(s));
+        };
+      });
+      rec.start();
+      for (let f = 0; f < 5; f += 1) {
+        const grad = ctx.createLinearGradient(0, 0, c.width, 0);
+        grad.addColorStop(0, "#f5f2eb");
+        grad.addColorStop(1, "#dcd7cc");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, c.width, c.height);
+
+        ctx.fillStyle = "#111827";
+        // Hollow 'O'
+        ctx.fillRect(40, 44, 48, 5);
+        ctx.fillRect(40, 108, 48, 5);
+        ctx.fillRect(40, 44, 5, 69);
+        ctx.fillRect(83, 44, 5, 69);
+        // 'i' dot & stem
+        ctx.fillRect(116, 44, 6, 6);
+        ctx.fillRect(116, 60, 6, 53);
+        // 'H'
+        ctx.fillRect(150, 44, 5, 69);
+        ctx.fillRect(188, 44, 5, 69);
+        ctx.fillRect(150, 76, 43, 5);
+
+        await new Promise((r) => setTimeout(r, 55));
+      }
+      rec.stop();
+      return done;
+    });
+    fs.writeFileSync(textWebmPath, Buffer.from(textBase64, "base64"));
+
+    await page.locator('input[type="file"]').setInputFiles(textWebmPath);
+    await expect(
+      page.getByLabel("Processing queue").getByText("text-page-e2e.webm")
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: /Remove BG/i }).click();
+    await expect(page.getByText(/Backdrop:\s*UNIFORM/i)).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("button", { name: /Remove Background \(1\)/i }).click();
+    await expect(
+      page.getByLabel("Processing queue").getByText("text-page-e2e-cutout.webm")
+    ).toBeVisible({ timeout: 90_000 });
+
+    const check = await page.evaluate(async () => {
+      const vids = Array.from(document.querySelectorAll("video"));
+      const outVid = vids[1];
+      if (!outVid) return null;
+      await new Promise((r) => setTimeout(r, 300));
+      const c = document.createElement("canvas");
+      c.width = outVid.videoWidth || 256;
+      c.height = outVid.videoHeight || 160;
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(outVid, 0, 0, c.width, c.height);
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      const alphaAt = (x: number, y: number) => d[(y * c.width + x) * 4 + 3]!;
+      return {
+        outerCorner: alphaAt(8, 8),
+        rightShadedPaper: alphaAt(242, 8),
+        oCounterCenter: alphaAt(64, 78),
+        oTopStroke: alphaAt(64, 46),
+        iDot: alphaAt(119, 47),
+        hCrossbar: alphaAt(170, 78),
+      };
+    });
+    expect(check).not.toBeNull();
+    expect(check!.outerCorner).toBeLessThan(35);
+    expect(check!.rightShadedPaper).toBeLessThan(35);
+    expect(check!.oCounterCenter).toBeLessThan(35);
+    expect(check!.oTopStroke).toBeGreaterThan(225);
+    expect(check!.iDot).toBeGreaterThan(225);
+    expect(check!.hCrossbar).toBeGreaterThan(225);
+
+    expect(errors).toEqual([]);
+  });
+
   test("Batch Converter processes mixed Image + Audio + Video files and exports valid ZIP", async ({
     page,
   }) => {

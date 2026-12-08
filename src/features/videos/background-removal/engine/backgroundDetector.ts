@@ -1,3 +1,4 @@
+import { detectFineDetailBackdropScene } from "@/lib/background-removal/maskMath";
 import type { VideoBackgroundDetection, VideoBgKind } from "../types/videoBg";
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -123,27 +124,33 @@ export function detectVideoBackground(
       backgroundType = "green-screen";
     } else if (domB > 60 && domB > domR * 1.22 && domB > domG * 1.12) {
       backgroundType = "blue-screen";
-    } else if (uniformity >= 0.82) {
+    } else if (uniformity >= 0.74) {
       backgroundType = "uniform";
     }
   }
 
+  const fineDetailReport = detectFineDetailBackdropScene(framesRgba[0]!, width, height);
+  const hasFineDetailSubject = fineDetailReport.isFineDetailScene;
+
   const isChromaCandidate =
     backgroundType === "green-screen" ||
     backgroundType === "blue-screen" ||
-    (backgroundType === "uniform" && uniformity >= 0.86);
+    hasFineDetailSubject ||
+    (backgroundType === "uniform" && uniformity >= 0.78);
 
   const recommendedMethod = isChromaCandidate ? "chroma-key" : "ai";
   const reasoning =
-    backgroundType === "green-screen"
-      ? lightingVariation > 0.22
-        ? "Detected green screen with uneven lighting/shadows; foreground-protected Chroma Key is recommended."
-        : "Detected consistent green screen; foreground-protected Chroma Key is recommended."
-      : backgroundType === "blue-screen"
-        ? "Detected blue screen; foreground-protected Chroma Key is recommended."
-        : backgroundType === "uniform"
-          ? "Detected uniform backdrop; Chroma Key or AI segmentation will isolate the subject cleanly."
-          : "Detected complex or textured background; AI object segmentation is recommended.";
+    hasFineDetailSubject
+      ? "Detected fine text or thin high-contrast detail over uniform/shaded page; outline- & detail-preserving removal selected."
+      : backgroundType === "green-screen"
+        ? lightingVariation > 0.22
+          ? "Detected green screen with uneven lighting/shadows; foreground-protected Chroma Key is recommended."
+          : "Detected consistent green screen; foreground-protected Chroma Key is recommended."
+        : backgroundType === "blue-screen"
+          ? "Detected blue screen; foreground-protected Chroma Key is recommended."
+          : backgroundType === "uniform"
+            ? "Detected uniform backdrop; Chroma Key or AI segmentation will isolate the subject cleanly."
+            : "Detected complex or textured background; AI object segmentation is recommended.";
 
   return {
     backgroundType,
@@ -151,6 +158,7 @@ export function detectVideoBackground(
     dominantHex: rgbToHex(domR, domG, domB),
     uniformity: Number(uniformity.toFixed(3)),
     lightingVariation: Number(lightingVariation.toFixed(3)),
+    hasFineDetailSubject,
     recommendedMethod,
     reasoning,
   };

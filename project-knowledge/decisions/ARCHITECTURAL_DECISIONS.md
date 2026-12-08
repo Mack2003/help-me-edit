@@ -162,6 +162,21 @@
   2. **Maximum Server-Side Rendering + `<Suspense>` Chunk Isolation:** Keep every App Router `page.tsx` under `src/app/` as a pure React Server Component exporting metadata and rendering immediate SSR shell headers, feature metadata, and structural `<Suspense>` fallback skeletons (`ToolRouteShell`), delegating heavy client interactive modules via `next/dynamic(..., { ssr: false })`.
 - **Consequences:** Zero cross-feature bundle bloat across all 7 standalone studio routes, instant SSR first paint, and full client-side sprite sheet parity while keeping `src/lib/` composable `PipelineStep` abstractions ready for future user-guided multi-feature workflows.
 
+---
+
+## ADR-017 — Outline-Protected Background Color Removal, Fine-Detail / Text-on-Page Matte & Solid Foreground Core Locking
+- **Status:** Accepted (Video & Image Background Removal Quality Upgrade)
+- **Context:** Auditing `src/features/videos/background-removal/` and `src/features/images/background-removal/` identified four structural defects:
+  1. **Semi-transparent / faded object interiors:** Trimap erosion + strict `>= 0.94`/`0.96` core checks caused interior body pixels with `0.72–0.93` confidence (or near textured edges) to blend down with Guided Filter/box blur instead of locking opaque at `alpha = 1.0`.
+  2. **Tiny detail & text-on-page erasure:** Large erosion (`radius=2`), `removeSmallForegroundIslands` (`~737px` at 720p), blind `fillSmallInteriorHoles` (plugging letter counters inside `O`/`A`/`e`/`B`), `lumaWeight = 0.14` in `chromaKeyEngine` (causing dark ink on white paper to collapse in YCbCr distance), and routing slightly shaded pages to portrait `MODNet` destroyed fine strokes/letters on paper.
+  3. **Trapped enclosed background pockets in Video WASM:** `computeBorderSalientFallbackMask` marked every border-unreachable region `1.0`, which `applyOwnershipProtectedChromaKey` (`owner >= 0.72`) then locked opaque even for genuine exposed background gaps or letter loops.
+- **Decision:**
+  1. **Shared Fine-Detail & Local Backdrop Engine (`src/lib/background-removal/maskMath.ts`):** Add `detectFineDetailBackdropScene` (perimeter background density + thin high-contrast stroke adjacency) and `computeAdaptiveBackdropExclusionMask` (coarse illumination-adaptive local backdrop surface + chromatic/luma stroke isolation + border-flood & contrast-verified interior pocket removal).
+  2. **Outline-Protected Background Color Removal:** Extract perimeter/exterior background color clusters cleanly; adapt `lumaWeight` automatically (`~0.18` on saturated green/blue screens vs. `~0.95` on neutral paper/black/white backdrops); punch enclosed holes (`O`, `e`, arm-torso gaps) ONLY when they match exterior background colors AND strongly contrast with their surrounding foreground ring, while locking interior body regions matching backdrop colors strictly to `1.0`.
+  3. **Solid Foreground Core Lock & Crisp Edge Band:** Lock `definiteFg >= 0.72` and confident interior pixels (`raw >= 0.88`) strictly to `alpha = 1.0`, restrict Guided Filter & feathering solely to the outer/hole boundary transition band, and replace blind video pinhole filling with color-aware pocket cleaning (`cleanInteriorPocketsColorAware`).
+- **Consequences:** Solid foreground bodies stay 100% opaque (`255` alpha, zero washed-out/faded appearance), thin text/letters and enclosed counters (`O`/`A`/`e`/`B`/`i`/`j`) separate cleanly from shaded paper or colored backdrops, and interior body parts sharing a backdrop color remain protected.
+
+
 
 
 

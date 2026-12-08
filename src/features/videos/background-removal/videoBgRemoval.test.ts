@@ -12,7 +12,8 @@ import {
 import { trackMaskAcrossFrames } from "./engine/objectTracker";
 import { computeBorderSalientFallbackMask } from "./engine/segmentationEngine";
 import { resolveVideoExportTarget } from "./engine/videoExportEngine";
-import { createInitialTrackingState } from "./engine/videoFrameProcessor";
+import { createInitialTrackingState, processVideoFrame } from "./engine/videoFrameProcessor";
+import { DEFAULT_VIDEO_BG_CONTROLS } from "./types/videoBg";
 
 function makeCanvasRgba(
   w: number,
@@ -353,5 +354,97 @@ describe("Video Background Removal — Ownership, Chroma Key, Tracking & Matte S
       format: "mp4",
       keepAlpha: false,
     });
+  });
+
+  it("Test 11: removes paper page background while keeping crisp 2px letters, i-dots, and hollow O-counters transparent", async () => {
+    const w = 120;
+    const h = 80;
+    // Slightly shaded white/cream paper page (bright left [246,243,236] -> shaded right [214,210,202])
+    const rgba = makeCanvasRgba(w, h, (x) => {
+      const shade = Math.round((x / w) * 32);
+      return [246 - shade, 243 - shade, 236 - shade];
+    });
+    const ink: [number, number, number] = [18, 20, 26];
+    const paint = (x0: number, y0: number, x1: number, y1: number) => {
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const p = (y * w + x) * 4;
+          rgba[p] = ink[0];
+          rgba[p + 1] = ink[1];
+          rgba[p + 2] = ink[2];
+        }
+      }
+    };
+
+    // Draw letter 'O' with 3px stroke & enclosed white counter (x:20..44, y:24..56)
+    paint(20, 24, 44, 27);
+    paint(20, 53, 44, 56);
+    paint(20, 24, 23, 56);
+    paint(41, 24, 44, 56);
+
+    // Draw tiny dot on 'i' (3x3 px) and vertical stem (3px wide)
+    paint(58, 24, 61, 27); // tiny dot!
+    paint(58, 32, 61, 56); // stem
+
+    // Draw thin letter 'H' (2px strokes)
+    paint(72, 24, 74, 56);
+    paint(86, 24, 88, 56);
+    paint(72, 39, 88, 41);
+
+    const bg = detectVideoBackground([rgba], w, h);
+    expect(bg.hasFineDetailSubject).toBe(true);
+    expect(bg.recommendedMethod).toBe("chroma-key");
+
+    const processed = await processVideoFrame(
+      rgba,
+      w,
+      h,
+      bg,
+      DEFAULT_VIDEO_BG_CONTROLS,
+      createInitialTrackingState(),
+      false
+    );
+
+    // Outer shaded page corners -> completely transparent (0)
+    expect(processed.rgba[(4 * w + 4) * 4 + 3]).toBe(0);
+    expect(processed.rgba[(4 * w + (w - 4)) * 4 + 3]).toBe(0);
+
+    // Enclosed counter inside letter 'O' -> transparent (0), NOT plugged opaque!
+    expect(processed.rgba[(40 * w + 32) * 4 + 3]).toBe(0);
+
+    // Thin 'O' stroke, 3x3 'i' dot, and 2px 'H' crossbar stay completely solid & opaque (255)!
+    expect(processed.rgba[(25 * w + 32) * 4 + 3]).toBe(255);
+    expect(processed.rgba[(25 * w + 59) * 4 + 3]).toBe(255);
+    expect(processed.rgba[(40 * w + 80) * 4 + 3]).toBe(255);
+  });
+
+  it("Test 12: locks interior body pixels to 100% opaque (alpha=1) without faded semi-transparency", () => {
+    const w = 64;
+    const h = 64;
+    const rgba = makeCanvasRgba(w, h, (x, y) =>
+      x >= 16 && x < 48 && y >= 16 && y < 48 ? [82, 110, 165] : [24, 184, 50]
+    );
+    // Simulate real neural output with typical 0.80..0.90 confidence across the body
+    const rawMask = new Float32Array(w * h);
+    for (let y = 16; y < 48; y++) {
+      for (let x = 16; x < 48; x++) {
+        rawMask[y * w + x] = 0.82;
+      }
+    }
+
+    const matte = buildSoftAlphaMatte(rawMask, rgba, w, h, 72, false);
+    const refined = refineAndStabilizeEdges(matte.alpha, matte.trimapCore, w, h, {
+      featherStrength: 40,
+      prevEdgeAlpha: null,
+      prevLuma: null,
+      currLuma: matte.guideLuma,
+      currRgba: rgba,
+    });
+
+    // Body center & interior pixels MUST be strictly 1.0 (not 0.82 faded!)
+    expect(refined[32 * w + 32]).toBe(1);
+    expect(refined[24 * w + 24]).toBe(1);
+    // Outside green corner MUST be 0
+    expect(refined[4 * w + 4]).toBe(0);
   });
 });

@@ -338,4 +338,69 @@ describe("quality assessor anomaly detection", () => {
     const pinP = (27 * w + 27) * 4;
     expect(composited.rgba[pinP + 3]).toBeGreaterThanOrEqual(220);
   });
+
+  it("extracts fine text on shaded paper (keeping i-dots solid & O-counters transparent) and prevents interior body fade", () => {
+    const w = 120;
+    const h = 80;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const shade = Math.round((x / w) * 28);
+        const p = (y * w + x) * 4;
+        rgba[p] = 248 - shade;
+        rgba[p + 1] = 246 - shade;
+        rgba[p + 2] = 240 - shade;
+        rgba[p + 3] = 255;
+      }
+    }
+    const drawRect = (x0: number, y0: number, x1: number, y1: number) => {
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const p = (y * w + x) * 4;
+          rgba[p] = 20;
+          rgba[p + 1] = 22;
+          rgba[p + 2] = 28;
+        }
+      }
+    };
+    // Hollow letter 'O' + lowercase 'i' with small dot
+    drawRect(22, 24, 44, 27);
+    drawRect(22, 53, 44, 56);
+    drawRect(22, 24, 25, 56);
+    drawRect(41, 24, 44, 56);
+    drawRect(58, 24, 61, 27);
+    drawRect(58, 32, 61, 56);
+
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+    expect(analysis.hasFineDetailSubject).toBe(true);
+
+    const chroma = computeChromaKeyMask(rgba, w, h, analysis);
+    const refined = refineAlphaMatte(chroma, rgba, w, h, "illustration-sharp", true);
+    const composited = compositeRgbaWithMask(refined.decontaminatedRgba, refined.mask, w, h);
+    const quality = assessMatteQuality(refined.mask, w, h, analysis, refined.componentCount);
+
+    expect(quality.passed).toBe(true);
+    // Paper outside & inside letter 'O' -> transparent 0
+    expect(composited.rgba[(4 * w + 4) * 4 + 3]).toBe(0);
+    expect(composited.rgba[(40 * w + 33) * 4 + 3]).toBe(0);
+    // Letter 'O' stroke & small 'i' dot -> completely opaque 255
+    expect(composited.rgba[(25 * w + 33) * 4 + 3]).toBe(255);
+    expect(composited.rgba[(25 * w + 59) * 4 + 3]).toBe(255);
+
+    // Also verify solid body with 0.84 segmentation confidence locks strictly to 255 opaque (no fade)
+    const bodyImg = makeSolidImage(64, 64, [240, 240, 240], {
+      x0: 14,
+      y0: 14,
+      x1: 50,
+      y1: 50,
+      fg: [90, 120, 175],
+    });
+    const bodyMask = new Float32Array(64 * 64);
+    for (let y = 14; y < 50; y++) {
+      for (let x = 14; x < 50; x++) bodyMask[y * 64 + x] = 0.84;
+    }
+    const bodyRefined = refineAlphaMatte(bodyMask, bodyImg, 64, 64, "portrait-soft", false);
+    const bodyComp = compositeRgbaWithMask(bodyRefined.decontaminatedRgba, bodyRefined.mask, 64, 64);
+    expect(bodyComp.rgba[(32 * 64 + 32) * 4 + 3]).toBe(255);
+  });
 });

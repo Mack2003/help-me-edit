@@ -52,6 +52,7 @@ export interface ImageAnalysisCharacteristics {
   saturationMean: number; // 0..1
   skinToneRatio: number; // 0..1 heuristic in center upper ROI
   centerSaliency: number; // 0..1 center edge/contrast activity vs outer margin
+  hasFineDetailSubject?: boolean;
   suspectedCategory: SubjectCategory;
 }
 

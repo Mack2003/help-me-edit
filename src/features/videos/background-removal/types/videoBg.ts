@@ -20,6 +20,7 @@ export interface VideoBackgroundDetection {
   dominantHex: string;
   uniformity: number; // 0..1
   lightingVariation: number; // 0..1
+  hasFineDetailSubject?: boolean;
   recommendedMethod: "ai" | "chroma-key";
   reasoning: string;
 }

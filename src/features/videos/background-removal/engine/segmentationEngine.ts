@@ -1,4 +1,8 @@
 import {
+  computeAdaptiveBackdropExclusionMask,
+  detectFineDetailBackdropScene,
+} from "@/lib/background-removal/maskMath";
+import {
   isWebGpuRuntimeUsable,
   loadSharedOnnxSession,
 } from "@/lib/background-removal/onnxSessionLoader";
@@ -14,90 +18,25 @@ export interface VideoSegmentationOutput {
   confidence: number;
 }
 
-function perceptualDistSq(
-  r1: number,
-  g1: number,
-  b1: number,
-  r2: number,
-  g2: number,
-  b2: number
-): number {
-  const dr = (r1 - r2) / 255;
-  const dg = (g1 - g2) / 255;
-  const db = (b1 - b2) / 255;
-  return 0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db;
-}
-
 /**
- * Deterministic border-connected saliency fallback used when neural weights are
- * unavailable offline or fail to initialize. Samples outer edges to establish
- * likely backdrop chromaticity and flood-fills inward only through low-gradient regions.
+ * Deterministic border-connected & fine-detail saliency mask:
+ * - Samples perimeter clusters + illumination-adaptive local backdrop grid.
+ * - Preserves closed foreground outlines and same-color body interiors while
+ *   removing revealed background holes; in fine-detail/text mode removes outer
+ *   page and letter counters while locking thin high-contrast strokes solid.
  */
 export function computeBorderSalientFallbackMask(
   rgba: Uint8ClampedArray,
   width: number,
-  height: number
+  height: number,
+  fineDetailOverride?: boolean
 ): Float32Array {
-  const n = width * height;
-  const mask = new Float32Array(n);
-  if (n === 0) return mask;
-
-  // Estimate dominant border color
-  let br = 0;
-  let bg = 0;
-  let bb = 0;
-  let bc = 0;
-  for (let x = 0; x < width; x++) {
-    const top = x * 4;
-    const bot = ((height - 1) * width + x) * 4;
-    br += (rgba[top] ?? 0) + (rgba[bot] ?? 0);
-    bg += (rgba[top + 1] ?? 0) + (rgba[bot + 1] ?? 0);
-    bb += (rgba[top + 2] ?? 0) + (rgba[bot + 2] ?? 0);
-    bc += 2;
-  }
-  const mr = br / Math.max(1, bc);
-  const mg = bg / Math.max(1, bc);
-  const mb = bb / Math.max(1, bc);
-
-  const visitedBg = new Uint8Array(n);
-  const queue = new Int32Array(n);
-  let head = 0;
-  let tail = 0;
-  const maxDistSq = 0.025;
-
-  const trySeed = (idx: number) => {
-    if (visitedBg[idx]) return;
-    const p = idx * 4;
-    const dSq = perceptualDistSq(rgba[p] ?? 0, rgba[p + 1] ?? 0, rgba[p + 2] ?? 0, mr, mg, mb);
-    if (dSq <= maxDistSq) {
-      visitedBg[idx] = 1;
-      queue[tail++] = idx;
-    }
-  };
-
-  for (let x = 0; x < width; x++) {
-    trySeed(x);
-    trySeed((height - 1) * width + x);
-  }
-  for (let y = 0; y < height; y++) {
-    trySeed(y * width);
-    trySeed(y * width + (width - 1));
-  }
-
-  while (head < tail) {
-    const cur = queue[head++]!;
-    const x = cur % width;
-    const y = (cur - x) / width;
-    if (x > 0) trySeed(cur - 1);
-    if (x + 1 < width) trySeed(cur + 1);
-    if (y > 0) trySeed(cur - width);
-    if (y + 1 < height) trySeed(cur + width);
-  }
-
-  for (let i = 0; i < n; i++) {
-    mask[i] = visitedBg[i] ? 0 : 1;
-  }
-  return mask;
+  if (width === 0 || height === 0) return new Float32Array(0);
+  const fineDetailMode =
+    fineDetailOverride ?? detectFineDetailBackdropScene(rgba, width, height).isFineDetailScene;
+  return computeAdaptiveBackdropExclusionMask(rgba, width, height, {
+    fineDetailMode,
+  });
 }
 
 /**
@@ -117,12 +56,17 @@ export async function segmentVideoKeyframe(
 ): Promise<VideoSegmentationOutput> {
   const useGpu = preferWebGpu && (await isWebGpuRuntimeUsable());
 
-  if (!useGpu && bgInfo?.recommendedMethod === "chroma-key") {
-    const salientMask = computeBorderSalientFallbackMask(rgba, width, height);
+  if ((!useGpu && bgInfo?.recommendedMethod === "chroma-key") || bgInfo?.hasFineDetailSubject) {
+    const salientMask = computeBorderSalientFallbackMask(
+      rgba,
+      width,
+      height,
+      bgInfo?.hasFineDetailSubject
+    );
     return {
       mask: salientMask,
       modelUsed: "salient-fallback",
-      confidence: 0.9,
+      confidence: bgInfo?.hasFineDetailSubject ? 0.92 : 0.9,
     };
   }
 
