@@ -403,4 +403,82 @@ describe("quality assessor anomaly detection", () => {
     const bodyComp = compositeRgbaWithMask(bodyRefined.decontaminatedRgba, bodyRefined.mask, 64, 64);
     expect(bodyComp.rgba[(32 * 64 + 32) * 4 + 3]).toBe(255);
   });
+
+  it("registers Apache-2.0 ISNet & MIT BiRefNet-lite with ImageNet normalization and protects white+gray multi-tone objects from partial green-screen erasure", () => {
+    const isnet = defaultModelRegistry.get("isnet");
+    expect(isnet.license).toBe("Apache-2.0");
+    expect(isnet.recommendedDtypeByProvider.wasm).toBe("q8");
+
+    const birefnet = defaultModelRegistry.get("birefnet-lite");
+    expect(birefnet.license).toBe("MIT");
+    expect(birefnet.normalization).toBe("imagenet");
+
+    // Edge-grazed house/product: touches bottom edge (y:68..96) & sides while upper perimeter is green screen
+    const w = 96;
+    const h = 96;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    const whiteTopWithSpill: [number, number, number] = [232, 248, 236];
+    const tealDoor: [number, number, number] = [28, 148, 145];
+    const grayBase: [number, number, number] = [88, 94, 102];
+    const greenScreen: [number, number, number] = [18, 210, 42];
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let col = greenScreen;
+        if (y >= 40 && y < 74 && x >= 12 && x < 84) {
+          col = x >= 40 && x < 56 && y >= 48 ? tealDoor : whiteTopWithSpill;
+        } else if (y >= 74 && x >= 2 && x < 94) {
+          col = grayBase;
+        }
+        const p = (y * w + x) * 4;
+        rgba[p] = col[0];
+        rgba[p + 1] = col[1];
+        rgba[p + 2] = col[2];
+        rgba[p + 3] = 255;
+      }
+    }
+
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+    expect(analysis.backdropType).toBe("green-screen");
+
+    // Non-portrait WASM complex/fallback routing must pick Apache-2.0 ISNet rather than portrait MODNet
+    const nonPortraitWasm = routeBackgroundRemovalStrategy(rgba, w, h, {
+      webGpu: false,
+      deviceMemoryGb: 4,
+      hardwareConcurrency: 4,
+      crossOriginIsolated: false,
+    });
+    expect(nonPortraitWasm.fallback?.modelId ?? nonPortraitWasm.primary.modelId).not.toBe("modnet");
+
+    // Simulated saliency bias: gray base 0.94 confident, white top & teal door under-predicted at 0.22
+    const biasedAiMask = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (y >= 74 && x >= 2 && x < 94) biasedAiMask[y * w + x] = 0.94;
+        else if (y >= 40 && y < 74 && x >= 12 && x < 84) biasedAiMask[y * w + x] = 0.22;
+      }
+    }
+
+    const chroma = computeChromaKeyMask(rgba, w, h, analysis);
+    const fused = fuseSegmentationWithChroma(biasedAiMask, chroma, analysis, rgba);
+    const refined = refineAlphaMatte(
+      fused,
+      rgba,
+      w,
+      h,
+      "product-crisp",
+      false,
+      analysis.backdropType
+    );
+    const comp = compositeRgbaWithMask(refined.decontaminatedRgba, refined.mask, w, h);
+
+    // Outer green screen -> 0; white top (with green bounce), teal door, and gray base ALL stay 255!
+    expect(comp.rgba[(10 * w + 10) * 4 + 3]).toBe(0);
+    expect(comp.rgba[(50 * w + 25) * 4 + 3]).toBe(255);
+    expect(comp.rgba[(58 * w + 48) * 4 + 3]).toBe(255);
+    expect(comp.rgba[(85 * w + 48) * 4 + 3]).toBe(255);
+
+    // White top retains bright white luminance (no dark charcoal unmix smudge!)
+    expect(comp.rgba[(50 * w + 25) * 4]).toBeGreaterThanOrEqual(220);
+  });
 });

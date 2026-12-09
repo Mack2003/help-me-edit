@@ -1,3 +1,4 @@
+import type { BackdropHint } from "@/features/images/background-removal/types/background-removal";
 import type { ImageFormat } from "@/types/media";
 
 export type ImageTargetFormat = Exclude<ImageFormat, "gif">;
@@ -22,6 +23,7 @@ export interface ImageJobOptions {
   fitMode: ImageFitMode;
   backgroundFill: BackgroundFillMode;
   backgroundColor: string; // hex e.g. #ffffff
+  backdropHint?: BackdropHint;
 }
 
 export const DEFAULT_IMAGE_OPTIONS: ImageJobOptions = {

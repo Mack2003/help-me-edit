@@ -1171,3 +1171,55 @@ export function computeAdaptiveBackdropExclusionMask(
   }
   return result;
 }
+
+/**
+ * Distinguishes true chroma screen pixels (including shadowed screen regions) from
+ * bright white/neutral surfaces with green/blue bounce spill or non-backdrop hues
+ * (e.g., teal doors or white object tops on a green screen).
+ */
+export function isConfirmedBackdropColor(
+  r: number,
+  g: number,
+  b: number,
+  bgR: number,
+  bgG: number,
+  bgB: number,
+  backdropType: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none" = "solid",
+  toleranceDist = 52
+): boolean {
+  const isGreenBg =
+    backdropType === "green-screen" ||
+    (backdropType !== "white" &&
+      backdropType !== "black" &&
+      bgG > 60 &&
+      bgG > Math.max(bgR, bgB) * 1.2);
+  if (isGreenBg) {
+    const maxRB = Math.max(r, b);
+    const excess = g - maxRB;
+    const purity = excess / Math.max(1, g);
+    // Reject bright neutral/white spill-tinted surfaces and teal/cyan non-screen colors
+    if (g <= maxRB * 1.15 || excess < 16 || purity < 0.14) {
+      return false;
+    }
+    return true;
+  }
+
+  const isBlueBg =
+    backdropType === "blue-screen" ||
+    (backdropType !== "white" &&
+      backdropType !== "black" &&
+      bgB > 60 &&
+      bgB > bgR * 1.2 &&
+      bgB > bgG * 1.14);
+  if (isBlueBg) {
+    const maxRG = Math.max(r, g);
+    const excess = b - maxRG;
+    const purity = excess / Math.max(1, b);
+    if (b <= maxRG * 1.15 || excess < 16 || purity < 0.14) {
+      return false;
+    }
+    return true;
+  }
+
+  return redmeanDistance(r, g, b, bgR, bgG, bgB) <= toleranceDist;
+}

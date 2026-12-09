@@ -241,6 +241,64 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     await expect(page.getByRole("dialog", { name: /Manual edge refinement editor/i })).toBeVisible();
     await page.getByRole("button", { name: /^Cancel$/i }).click();
 
+    // Verify multi-tone object (bright white flat top with green spill + teal center + dark gray base)
+    // on green screen keeps all object parts intact without erasing the white surface
+    await page.getByRole("button", { name: /Clear/i }).click();
+    const multiTonePath = path.join(FIXTURE_DIR, "multi-tone-green.png");
+    const mtB64 = await page.evaluate(async () => {
+      const c = document.createElement("canvas");
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext("2d")!;
+      ctx.fillStyle = "#18c82e";
+      ctx.fillRect(0, 0, 128, 128);
+      // White flat top with slight green ambient bounce (#e8f6ea) + teal detail + dark gray base
+      ctx.fillStyle = "#e8f6ea";
+      ctx.fillRect(20, 48, 88, 42);
+      ctx.fillStyle = "#1c9491";
+      ctx.fillRect(54, 58, 20, 32);
+      ctx.fillStyle = "#4b5563";
+      ctx.fillRect(4, 90, 120, 38);
+      return c.toDataURL("image/png").split(",")[1]!;
+    });
+    fs.writeFileSync(multiTonePath, Buffer.from(mtB64, "base64"));
+    await page.locator('input[type="file"]').setInputFiles(multiTonePath);
+    await page.getByRole("button", { name: /Remove Background \(1\)/i }).click();
+    await expect(
+      page.getByLabel("Processing queue").getByText("multi-tone-green-cutout.png")
+    ).toBeVisible({ timeout: 90_000 });
+
+    const pixelCheck = await page.evaluate(async () => {
+      const imgs = Array.from(document.querySelectorAll("img"));
+      const cutout = imgs.find((i) => i.src.startsWith("blob:") && i.alt === "multi-tone-green-cutout.png");
+      if (!cutout) return null;
+      await new Promise((r) => {
+        if (cutout.complete) r(null);
+        else cutout.onload = () => r(null);
+      });
+      const c = document.createElement("canvas");
+      c.width = cutout.naturalWidth;
+      c.height = cutout.naturalHeight;
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(cutout, 0, 0);
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      const px = (x: number, y: number) => {
+        const idx = (y * c.width + x) * 4;
+        return [d[idx]!, d[idx + 1]!, d[idx + 2]!, d[idx + 3]!];
+      };
+      return {
+        greenCorner: px(8, 8),
+        whiteTop: px(34, 65),
+        tealDoor: px(64, 72),
+        grayBase: px(64, 108),
+      };
+    });
+    expect(pixelCheck).not.toBeNull();
+    expect(pixelCheck!.greenCorner[3]).toBe(0);
+    expect(pixelCheck!.whiteTop[3]).toBeGreaterThanOrEqual(240);
+    expect(pixelCheck!.tealDoor[3]).toBeGreaterThanOrEqual(240);
+    expect(pixelCheck!.grayBase[3]).toBeGreaterThanOrEqual(240);
+
     expect(errors).toEqual([]);
   });
 

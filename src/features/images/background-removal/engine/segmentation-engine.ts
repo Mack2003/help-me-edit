@@ -56,7 +56,11 @@ export async function runSegmentationEngine(
 
   onProgress?.(62, "Preparing aspect-preserving tensor...");
   const normMode =
-    meta.normalization === "minus-one-to-one" ? "minus-one-to-one" : "zero-to-one";
+    meta.normalization === "imagenet"
+      ? "imagenet"
+      : meta.normalization === "minus-one-to-one"
+        ? "minus-one-to-one"
+        : "zero-to-one";
   const { tensor, geometry } = prepareNormalizedTensorCHW(
     rgba,
     width,

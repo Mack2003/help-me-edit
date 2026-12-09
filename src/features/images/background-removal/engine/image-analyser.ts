@@ -1,5 +1,6 @@
 import { detectFineDetailBackdropScene } from "@/lib/background-removal/maskMath";
 import type {
+  BackdropHint,
   ImageAnalysisCharacteristics,
   SubjectCategory,
   UniformBackdropType,
@@ -56,7 +57,8 @@ function isLikelySkinRgb(r: number, g: number, b: number): boolean {
 export function analyseImageCharacteristics(
   rgba: Uint8ClampedArray,
   width: number,
-  height: number
+  height: number,
+  backdropHint?: BackdropHint
 ): ImageAnalysisCharacteristics {
   const scale = Math.min(1, SAMPLE_MAX_DIM / Math.max(1, width, height));
   const sw = Math.max(8, Math.round(width * scale));
@@ -175,15 +177,30 @@ export function analyseImageCharacteristics(
   }
   const meanBorderDev = borderDeviationSum / bCount;
   const borderUniformity = Math.max(0, Math.min(1, 1 - meanBorderDev * 4.5));
+
+  // Saturated chroma screens (green/blue) remain unmistakable even when an edge-grazed
+  // cropped foreground covers 50%+ of the bottom/side borders (e.g. sprite frames).
+  const isClusterChromaScreen =
+    (clusterG > 70 && clusterG > clusterR * 1.22 && clusterG > clusterB * 1.22) ||
+    (clusterB > 70 && clusterB > clusterR * 1.22 && clusterB > clusterG * 1.16);
   const useClusterBackdrop =
-    borderInlierRatio >= 0.72 && borderInlierUniformity >= 0.84;
-  const domR = useClusterBackdrop ? clusterR : rawDomR;
-  const domG = useClusterBackdrop ? clusterG : rawDomG;
-  const domB = useClusterBackdrop ? clusterB : rawDomB;
-  const backdropType = classifyBackdrop(
+    (borderInlierRatio >= 0.72 && borderInlierUniformity >= 0.84) ||
+    (isClusterChromaScreen && borderInlierRatio >= 0.22 && borderInlierUniformity >= 0.86);
+
+  let domR = useClusterBackdrop ? clusterR : rawDomR;
+  let domG = useClusterBackdrop ? clusterG : rawDomG;
+  let domB = useClusterBackdrop ? clusterB : rawDomB;
+  let backdropType = classifyBackdrop(
     useClusterBackdrop ? Math.max(borderUniformity, borderInlierUniformity * 0.96) : borderUniformity,
     [domR, domG, domB]
   );
+
+  // If caller supplied clip-level consensus (e.g. Auto Sprite Sheet video clip)
+  // and this specific frame has heavy edge grazing, retain the clip's verified screen color.
+  if (backdropType === "none" && backdropHint && backdropHint.backdropType !== "none") {
+    backdropType = backdropHint.backdropType;
+    [domR, domG, domB] = backdropHint.dominantBorderRgb;
+  }
 
   // Center vs border stats, gradients, saturation, flat regions, and skin-tone presence
   let satSum = 0;

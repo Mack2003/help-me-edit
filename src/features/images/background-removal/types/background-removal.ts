@@ -10,9 +10,14 @@ export type SubjectCategory =
   | "complex-scene"
   | "uniform-backdrop";
 
-export type SegmentationModelId = "ormbg" | "modnet" | "chroma-only";
+export type SegmentationModelId =
+  | "ormbg"
+  | "isnet"
+  | "birefnet-lite"
+  | "modnet"
+  | "chroma-only";
 export type ExecutionProvider = "webgpu" | "wasm" | "cpu";
-export type ModelDtype = "fp32" | "fp16";
+export type ModelDtype = "fp32" | "fp16" | "q8";
 
 export type MatteProfile =
   | "portrait-soft"
@@ -56,19 +61,24 @@ export interface ImageAnalysisCharacteristics {
   suspectedCategory: SubjectCategory;
 }
 
+export interface BackdropHint {
+  backdropType: UniformBackdropType;
+  dominantBorderRgb: [number, number, number];
+}
+
 export interface ModelMetadata {
   id: SegmentationModelId;
   hfRepoId: string | null;
   license: string;
   inputSize: number;
   minMultiple: number;
-  normalization: "zero-to-one" | "minus-one-to-one" | "none";
+  normalization: "zero-to-one" | "minus-one-to-one" | "imagenet" | "none";
   supportedProviders: ExecutionProvider[];
   /**
    * Explicitly lists providers known to fail or corrupt outputs in browser runtimes.
    */
   blockedProviders: ExecutionProvider[];
-  approxDownloadMb: Record<ModelDtype, number>;
+  approxDownloadMb: Partial<Record<ModelDtype, number>>;
   recommendedDtypeByProvider: Partial<Record<ExecutionProvider, ModelDtype>>;
 }
 

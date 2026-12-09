@@ -1,6 +1,11 @@
-export type SharedSegmentationModelId = "ormbg" | "modnet" | "chroma-only";
+export type SharedSegmentationModelId =
+  | "ormbg"
+  | "isnet"
+  | "birefnet-lite"
+  | "modnet"
+  | "chroma-only";
 export type SharedExecutionProvider = "webgpu" | "wasm" | "cpu";
-export type SharedModelDtype = "fp32" | "fp16";
+export type SharedModelDtype = "fp32" | "fp16" | "q8";
 
 export interface SharedModelSpec {
   id: SharedSegmentationModelId;
@@ -8,7 +13,7 @@ export interface SharedModelSpec {
   license: string;
   inputSize: number;
   minMultiple: number;
-  normalization: "zero-to-one" | "minus-one-to-one" | "none";
+  normalization: "zero-to-one" | "minus-one-to-one" | "imagenet" | "none";
   supportedProviders: SharedExecutionProvider[];
   blockedProviders: SharedExecutionProvider[];
   approxDownloadMb: Record<SharedModelDtype, number>;
@@ -25,7 +30,31 @@ export const SHARED_MODEL_SPECS: Record<SharedSegmentationModelId, SharedModelSp
     normalization: "zero-to-one",
     supportedProviders: ["webgpu", "wasm", "cpu"],
     blockedProviders: [],
-    approxDownloadMb: { fp32: 168.0, fp16: 84.0 },
+    approxDownloadMb: { fp32: 168.0, fp16: 84.0, q8: 44.0 },
+    recommendedDtypeByProvider: { webgpu: "fp16", wasm: "fp32", cpu: "fp32" },
+  },
+  isnet: {
+    id: "isnet",
+    hfRepoId: "onnx-community/ISNet-ONNX",
+    license: "Apache-2.0",
+    inputSize: 1024,
+    minMultiple: 1,
+    normalization: "zero-to-one",
+    supportedProviders: ["webgpu", "wasm", "cpu"],
+    blockedProviders: [],
+    approxDownloadMb: { fp32: 176.0, fp16: 88.0, q8: 44.0 },
+    recommendedDtypeByProvider: { webgpu: "fp16", wasm: "q8", cpu: "q8" },
+  },
+  "birefnet-lite": {
+    id: "birefnet-lite",
+    hfRepoId: "studioludens/birefnet-lite-512",
+    license: "MIT",
+    inputSize: 512,
+    minMultiple: 32,
+    normalization: "imagenet",
+    supportedProviders: ["webgpu", "wasm", "cpu"],
+    blockedProviders: [],
+    approxDownloadMb: { fp32: 224.0, fp16: 112.0, q8: 60.0 },
     recommendedDtypeByProvider: { webgpu: "fp16", wasm: "fp32", cpu: "fp32" },
   },
   modnet: {
@@ -37,7 +66,7 @@ export const SHARED_MODEL_SPECS: Record<SharedSegmentationModelId, SharedModelSp
     normalization: "minus-one-to-one",
     supportedProviders: ["wasm", "cpu"],
     blockedProviders: ["webgpu"],
-    approxDownloadMb: { fp32: 24.7, fp16: 12.4 },
+    approxDownloadMb: { fp32: 24.7, fp16: 12.4, q8: 7.0 },
     recommendedDtypeByProvider: { wasm: "fp32", cpu: "fp32" },
   },
   "chroma-only": {
@@ -49,7 +78,7 @@ export const SHARED_MODEL_SPECS: Record<SharedSegmentationModelId, SharedModelSp
     normalization: "none",
     supportedProviders: ["cpu", "wasm"],
     blockedProviders: ["webgpu"],
-    approxDownloadMb: { fp32: 0, fp16: 0 },
+    approxDownloadMb: { fp32: 0, fp16: 0, q8: 0 },
     recommendedDtypeByProvider: { wasm: "fp32", cpu: "fp32" },
   },
 };

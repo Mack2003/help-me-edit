@@ -1,4 +1,5 @@
 import type {
+  BackdropHint,
   DeviceCapabilityInput,
   MatteProfile,
   RoutingDecision,
@@ -29,28 +30,32 @@ function selectMatteProfile(
  * Automatically selects the best segmentation model, execution provider, precision,
  * matte refinement profile, and fallback strategy for a given image and device.
  *
- * Users never choose models; this router adapts transparently to content and GPU state.
+ * Non-portrait general objects never route to portrait-only MODNet when ISNet
+ * (Apache-2.0 general object model) or backdrop-protected strategies are available.
  */
 export function routeBackgroundRemovalStrategy(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
-  device: DeviceCapabilityInput
+  device: DeviceCapabilityInput,
+  backdropHint?: BackdropHint
 ): RoutingDecision {
-  const analysis = analyseImageCharacteristics(rgba, width, height);
+  const analysis = analyseImageCharacteristics(rgba, width, height, backdropHint);
   const { suspectedCategory, borderUniformity, backdropType, fgBgSeparation } = analysis;
 
+  const isKeyedScreen = backdropType === "green-screen" || backdropType === "blue-screen";
   const hasUniformBackdrop =
+    isKeyedScreen ||
     (borderUniformity >= 0.82 && backdropType !== "none") ||
-    (analysis.borderInlierRatio >= 0.72 && analysis.borderInlierUniformity >= 0.84);
+    (analysis.borderInlierRatio >= 0.72 && analysis.borderInlierUniformity >= 0.84) ||
+    Boolean(backdropHint && backdropHint.backdropType !== "none");
   const hasChromaKeyStrength =
     hasUniformBackdrop &&
-    (backdropType === "green-screen" ||
-      backdropType === "blue-screen" ||
+    (isKeyedScreen ||
       backdropType === "white" ||
       backdropType === "black" ||
       Boolean(analysis.hasFineDetailSubject)) &&
-    fgBgSeparation >= 0.1;
+    fgBgSeparation >= 0.08;
 
   const matteProfile = analysis.hasFineDetailSubject
     ? "illustration-sharp"
@@ -91,7 +96,7 @@ export function routeBackgroundRemovalStrategy(
       provider: "webgpu",
       dtype: "fp16",
       matteProfile,
-      useChromaFusion: hasChromaKeyStrength,
+      useChromaFusion: hasChromaKeyStrength || hasUniformBackdrop,
       reason: `WebGPU available: ORMBG (fp16 1024px) selected for ${suspectedCategory}.`,
     };
     fallback = isPortraitLike
@@ -100,44 +105,53 @@ export function routeBackgroundRemovalStrategy(
           provider: "wasm",
           dtype: "fp32",
           matteProfile: "portrait-soft",
-          useChromaFusion: hasChromaKeyStrength,
+          useChromaFusion: hasChromaKeyStrength || hasUniformBackdrop,
           reason: "Portrait WASM fallback using MODNet (fp32).",
         }
       : {
-          modelId: "ormbg",
+          modelId: "isnet",
           provider: "wasm",
-          dtype: "fp32",
+          dtype: "q8",
           matteProfile,
-          useChromaFusion: hasChromaKeyStrength,
-          reason: "General WASM fallback using ORMBG (fp32).",
+          useChromaFusion: hasChromaKeyStrength || hasUniformBackdrop,
+          reason: "General WASM fallback using Apache-2.0 ISNet (q8 44 MB).",
         };
   } else if (hasChromaKeyStrength) {
-    // WebGPU unavailable + uniform backdrop -> instant border-protected chroma with MODNet fallback
+    // WebGPU unavailable + uniform/keyed backdrop -> spill-protected chroma + general ISNet / portrait MODNet fallback
     primary = {
       modelId: "chroma-only",
       provider: "cpu",
       dtype: "fp32",
       matteProfile: "chroma-assisted",
       useChromaFusion: true,
-      reason: `WASM-only device with uniform ${backdropType} backdrop: instant chroma with foreground protection.`,
+      reason: `WASM-only device with uniform ${backdropType} backdrop: spill-safe chroma with object protection.`,
     };
-    fallback = {
-      modelId: "modnet",
-      provider: "wasm",
-      dtype: "fp32",
-      matteProfile,
-      useChromaFusion: true,
-      reason: "Lightweight MODNet WASM fallback (24.7 MB).",
-    };
-  } else {
-    // WebGPU unavailable + complex/portrait scene -> lightweight MODNet WASM (~2.4s) avoids 168MB ORMBG CPU stall
+    fallback = isPortraitLike
+      ? {
+          modelId: "modnet",
+          provider: "wasm",
+          dtype: "fp32",
+          matteProfile,
+          useChromaFusion: true,
+          reason: "Lightweight MODNet WASM portrait fallback (24.7 MB).",
+        }
+      : {
+          modelId: "isnet",
+          provider: "wasm",
+          dtype: "q8",
+          matteProfile,
+          useChromaFusion: true,
+          reason: "Apache-2.0 ISNet (q8 44 MB) general object fallback.",
+        };
+  } else if (isPortraitLike) {
+    // Human portraits on WASM-only devices use fast portrait MODNet (24.7 MB)
     primary = {
       modelId: "modnet",
       provider: "wasm",
       dtype: "fp32",
-      matteProfile: isPortraitLike ? "portrait-soft" : matteProfile,
+      matteProfile: "portrait-soft",
       useChromaFusion: hasUniformBackdrop,
-      reason: `WASM-only device: MODNet (24.7 MB fp32) selected for responsive segmentation.`,
+      reason: "WASM-only device with human portrait: MODNet (24.7 MB fp32) selected.",
     };
     fallback = hasUniformBackdrop
       ? {
@@ -148,7 +162,41 @@ export function routeBackgroundRemovalStrategy(
           useChromaFusion: true,
           reason: "Uniform backdrop chroma fallback.",
         }
-      : null;
+      : {
+          modelId: "isnet",
+          provider: "wasm",
+          dtype: "q8",
+          matteProfile: "general-balanced",
+          useChromaFusion: hasUniformBackdrop,
+          reason: "General ISNet (q8) fallback.",
+        };
+  } else {
+    // Non-portrait general / multi-tone objects on WASM-only devices use Apache-2.0 ISNet (q8)
+    primary = {
+      modelId: "isnet",
+      provider: "wasm",
+      dtype: "q8",
+      matteProfile,
+      useChromaFusion: hasUniformBackdrop,
+      reason: "WASM-only device with general/multi-tone object: Apache-2.0 ISNet (q8 44 MB) selected.",
+    };
+    fallback = hasUniformBackdrop
+      ? {
+          modelId: "chroma-only",
+          provider: "cpu",
+          dtype: "fp32",
+          matteProfile: "chroma-assisted",
+          useChromaFusion: true,
+          reason: "Uniform backdrop chroma fallback.",
+        }
+      : {
+          modelId: "ormbg",
+          provider: "wasm",
+          dtype: "fp32",
+          matteProfile,
+          useChromaFusion: hasUniformBackdrop,
+          reason: "General ORMBG (fp32) WASM fallback.",
+        };
   }
 
   return {

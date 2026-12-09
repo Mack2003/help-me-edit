@@ -227,6 +227,7 @@ async function processBgJob(jobId: string, payload: ImageWorkerPayload): Promise
     height: decoded.height,
     solidBackgroundHex:
       options.backgroundFill === "solid" ? options.backgroundColor : undefined,
+    backdropHint: options.backdropHint,
     device: {
       webGpu: preferWebGpu,
       deviceMemoryGb: typeof navWithMem.deviceMemory === "number" ? navWithMem.deviceMemory : null,

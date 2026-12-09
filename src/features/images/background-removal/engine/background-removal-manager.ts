@@ -8,6 +8,7 @@ import { routeBackgroundRemovalStrategy } from "./model-router";
 import { assessMatteQuality } from "./quality-assessor";
 import { runSegmentationEngine } from "./segmentation-engine";
 import type {
+  BackdropHint,
   BackgroundRemovalDiagnostics,
   BgStage,
   DeviceCapabilityInput,
@@ -28,6 +29,7 @@ export interface PipelineExecutionInput {
   height: number;
   device: DeviceCapabilityInput;
   solidBackgroundHex?: string;
+  backdropHint?: BackdropHint;
   shouldCancel?: () => boolean;
   onProgress?: (update: PipelineProgressUpdate) => void;
 }
@@ -91,7 +93,8 @@ async function runSingleStrategyAttempt(
     width,
     height,
     strategy.matteProfile,
-    Boolean(decision.analysis.hasFineDetailSubject)
+    Boolean(decision.analysis.hasFineDetailSubject),
+    decision.analysis.backdropType
   );
 
   if (shouldCancel?.()) throw new DOMException("Job cancelled", "AbortError");
@@ -132,6 +135,7 @@ export async function executeBackgroundRemovalPipeline(
     height,
     device,
     solidBackgroundHex,
+    backdropHint,
     shouldCancel,
     onProgress,
   } = input;
@@ -143,7 +147,7 @@ export async function executeBackgroundRemovalPipeline(
     message: "Analysing image & selecting optimal strategy...",
   });
 
-  const decision = routeBackgroundRemovalStrategy(rgba, width, height, device);
+  const decision = routeBackgroundRemovalStrategy(rgba, width, height, device, backdropHint);
 
   let bestAttempt: CandidateAttempt | null = null;
   let retriedWithFallback = false;

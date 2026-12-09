@@ -46,12 +46,15 @@ export function computeLetterboxGeometry(
  * Converts RGBA pixel buffer into a contiguous CHW Float32Array tensor
  * with aspect-preserving letterbox padding using natural border average fill.
  */
+const IMAGENET_MEAN: [number, number, number] = [0.485, 0.456, 0.406];
+const IMAGENET_STD: [number, number, number] = [0.229, 0.224, 0.225];
+
 export function prepareNormalizedTensorCHW(
   rgba: Uint8ClampedArray,
   srcWidth: number,
   srcHeight: number,
   targetSize: number,
-  normalization: "zero-to-one" | "minus-one-to-one",
+  normalization: "zero-to-one" | "minus-one-to-one" | "imagenet",
   minMultiple = 1
 ): { tensor: Float32Array; geometry: LetterboxGeometry } {
   const geometry = computeLetterboxGeometry(srcWidth, srcHeight, targetSize, minMultiple);
@@ -75,12 +78,15 @@ export function prepareNormalizedTensorCHW(
   const padG = borderSamples > 0 ? borderG / borderSamples / 255 : 0.5;
   const padB = borderSamples > 0 ? borderB / borderSamples / 255 : 0.5;
 
-  const norm = (v: number): number =>
-    normalization === "minus-one-to-one" ? (v - 0.5) * 2 : v;
+  const norm = (v: number, ch: 0 | 1 | 2): number => {
+    if (normalization === "minus-one-to-one") return (v - 0.5) * 2;
+    if (normalization === "imagenet") return (v - IMAGENET_MEAN[ch]) / IMAGENET_STD[ch];
+    return v;
+  };
 
-  tensor.fill(norm(padR), 0, planeSize);
-  tensor.fill(norm(padG), planeSize, planeSize * 2);
-  tensor.fill(norm(padB), planeSize * 2, planeSize * 3);
+  tensor.fill(norm(padR, 0), 0, planeSize);
+  tensor.fill(norm(padG, 1), planeSize, planeSize * 2);
+  tensor.fill(norm(padB, 2), planeSize * 2, planeSize * 3);
 
   const { scaledWidth, scaledHeight, padX, padY } = geometry;
   const scaleX = srcWidth / scaledWidth;
@@ -129,9 +135,9 @@ export function prepareNormalizedTensorCHW(
         255;
 
       const idx = dstRowOffset + dx;
-      tensor[idx] = norm(r);
-      tensor[planeSize + idx] = norm(g);
-      tensor[planeSize * 2 + idx] = norm(b);
+      tensor[idx] = norm(r, 0);
+      tensor[planeSize + idx] = norm(g, 1);
+      tensor[planeSize * 2 + idx] = norm(b, 2);
     }
   }
 

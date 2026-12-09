@@ -1,4 +1,7 @@
-import { computeAdaptiveBackdropExclusionMask } from "@/lib/background-removal/maskMath";
+import {
+  computeAdaptiveBackdropExclusionMask,
+  isConfirmedBackdropColor,
+} from "@/lib/background-removal/maskMath";
 import type { ImageAnalysisCharacteristics } from "../types/background-removal";
 
 function perceptualDistance(
@@ -60,10 +63,16 @@ export function computeChromaKeyMask(
     const g = rgba[p + 1] ?? 0;
     const b = rgba[p + 2] ?? 0;
     let d = perceptualDistance(r, g, b, bgR, bgG, bgB);
-    if (isGreenScreen && g > r * 1.18 && g > b * 1.18) {
-      d *= 0.65;
-    } else if (isBlueScreen && b > r * 1.18 && b > g * 1.12) {
-      d *= 0.65;
+    if (isGreenScreen || isBlueScreen) {
+      if (!isConfirmedBackdropColor(r, g, b, bgR, bgG, bgB, analysis.backdropType)) {
+        // Protect bright white spill surfaces, teal details, and non-screen hues strictly
+        d = Math.max(d, baseHardBgDist + softTransitionWidth + 24);
+      } else if (
+        (isGreenScreen && g > r * 1.18 && g > b * 1.18) ||
+        (isBlueScreen && b > r * 1.18 && b > g * 1.12)
+      ) {
+        d *= 0.65;
+      }
     }
     distMap[i] = d;
   }
@@ -137,6 +146,8 @@ export function fuseSegmentationWithChroma(
   const out = new Float32Array(n);
   const weight = analysis.borderUniformity >= 0.92 ? 0.35 : 0.2;
   const [bgR, bgG, bgB] = analysis.dominantBorderRgb;
+  const isKeyedScreen =
+    analysis.backdropType === "green-screen" || analysis.backdropType === "blue-screen";
 
   for (let i = 0; i < n; i++) {
     const ai = aiMask[i] ?? 0;
@@ -145,25 +156,39 @@ export function fuseSegmentationWithChroma(
     if (ai >= 0.88) {
       // Protect confident neural foreground (prevents white-on-white erosion)
       out[i] = ai;
-    } else if (ck === 0 && ai < 0.48) {
+    } else if (ck === 0 && ai < 0.55) {
       // Remove weak halo bleeding onto verified border-connected backdrop
-      out[i] = Math.max(0, ai * (1 - weight * 2));
-    } else if (ck >= 0.99 && ai < 0.48) {
-      // Enclosed unvisited chroma pocket: check whether pixel color matches exterior background
-      if (rgba) {
-        const p = i * 4;
-        const dBg = perceptualDistance(
-          rgba[p] ?? 0,
-          rgba[p + 1] ?? 0,
-          rgba[p + 2] ?? 0,
-          bgR,
-          bgG,
-          bgB
-        );
-        out[i] = dBg <= 44 ? Math.max(0, ai * 0.5) : ai;
+      out[i] = Math.max(0, ai * (1 - weight * 2.2));
+    } else if (ck >= 0.9 && rgba) {
+      const p = i * 4;
+      const r = rgba[p] ?? 0;
+      const g = rgba[p + 1] ?? 0;
+      const b = rgba[p + 2] ?? 0;
+      const isBgColor = isConfirmedBackdropColor(
+        r,
+        g,
+        b,
+        bgR,
+        bgG,
+        bgB,
+        analysis.backdropType,
+        44
+      );
+      if (isBgColor && ai < 0.48) {
+        // Revealed enclosed background pocket matching screen color -> push cleanly toward 0
+        out[i] = Math.max(0, ai * 0.45);
+      } else if (!isBgColor && isKeyedScreen) {
+        // Non-background pixel on a green/blue screen (e.g. spill-tinted white top, teal door):
+        // never allow neural saliency under-confidence to erase the object!
+        out[i] = Math.max(ai, ck >= 0.99 ? 0.96 : ck * 0.94);
+      } else if (!isBgColor && ck >= 0.99 && ai < 0.48) {
+        const dBg = perceptualDistance(r, g, b, bgR, bgG, bgB);
+        out[i] = dBg >= 85 ? Math.max(ai, 0.9) : ai;
       } else {
         out[i] = ai * (1 - weight) + ck * weight;
       }
+    } else if (ck >= 0.99 && ai < 0.48) {
+      out[i] = isKeyedScreen ? 0.96 : ai * (1 - weight) + ck * weight;
     } else {
       out[i] = ai * (1 - weight) + ck * weight;
     }

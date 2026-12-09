@@ -1,4 +1,4 @@
-import type { MatteProfile } from "../types/background-removal";
+import type { MatteProfile, UniformBackdropType } from "../types/background-removal";
 import {
   cleanInteriorPocketsColorAware,
   extractExteriorBgPalette,
@@ -144,10 +144,14 @@ function decontaminateEdgeColors(
   exteriorPalette: ReadonlyArray<[number, number, number]>,
   width: number,
   height: number,
-  strength: number
+  strength: number,
+  backdropType?: UniformBackdropType
 ): Uint8ClampedArray {
   const out = new Uint8ClampedArray(rgba);
   if (strength <= 0) return out;
+
+  const isGreenScreen = backdropType === "green-screen";
+  const isBlueScreen = backdropType === "blue-screen";
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -155,17 +159,44 @@ function decontaminateEdgeColors(
       const a = mask[idx] ?? 0;
       if (a <= 0.04 || a >= 0.9) continue;
 
+      const p = idx * 4;
+      const obsR = rgba[p] ?? 0;
+      const obsG = rgba[p + 1] ?? 0;
+      const obsB = rgba[p + 2] ?? 0;
+
+      // On chroma screens, use luminance-preserving channel spill clamping so bright
+      // white/cream pixels never turn dark charcoal from raw RGB subtraction.
+      if (isGreenScreen) {
+        const limit = Math.max(obsR, obsB) * 1.04 + (obsR + obsB) * 0.03;
+        if (obsG > limit) {
+          const w = Math.min(0.95, strength * (1.05 - a * 0.5));
+          const suppressedG = limit + (obsG - limit) * (1 - w);
+          const delta = obsG - suppressedG;
+          out[p] = Math.min(255, Math.round(obsR + delta * 0.14));
+          out[p + 1] = Math.max(0, Math.round(suppressedG));
+          out[p + 2] = Math.min(255, Math.round(obsB + delta * 0.1));
+        }
+        continue;
+      }
+      if (isBlueScreen) {
+        const limit = Math.max(obsR, obsG) * 1.04 + (obsR + obsG) * 0.03;
+        if (obsB > limit) {
+          const w = Math.min(0.95, strength * (1.05 - a * 0.5));
+          const suppressedB = limit + (obsB - limit) * (1 - w);
+          const delta = obsB - suppressedB;
+          out[p] = Math.min(255, Math.round(obsR + delta * 0.12));
+          out[p + 1] = Math.min(255, Math.round(obsG + delta * 0.12));
+          out[p + 2] = Math.max(0, Math.round(suppressedB));
+        }
+        continue;
+      }
+
       const nearFg =
         findNearestForegroundRgb(rgba, mask, width, height, x, y, 3) ??
         findNearestForegroundRgb(rgba, mask, width, height, x, y, 6);
       if (!nearFg) continue;
 
       const [fgR, fgG, fgB] = nearFg;
-      const p = idx * 4;
-      const obsR = rgba[p] ?? 0;
-      const obsG = rgba[p + 1] ?? 0;
-      const obsB = rgba[p + 2] ?? 0;
-
       const bgMatch = nearestPaletteRgb(obsR, obsG, obsB, exteriorPalette);
       const [bgR, bgG, bgB] = bgMatch.rgb;
       const denom = Math.max(0.14, a);
@@ -207,7 +238,8 @@ export function refineAlphaMatte(
   width: number,
   height: number,
   profile: MatteProfile,
-  hasFineDetailSubject = false
+  hasFineDetailSubject = false,
+  backdropType?: UniformBackdropType
 ): RefinedMatteResult {
   const { cleaned, componentCount } = removeSmallForegroundIslands(
     rawMask,
@@ -282,7 +314,8 @@ export function refineAlphaMatte(
     exteriorPalette,
     width,
     height,
-    decontamStrength
+    decontamStrength,
+    backdropType
   );
 
   return {

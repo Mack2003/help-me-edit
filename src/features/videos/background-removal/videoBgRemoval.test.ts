@@ -447,4 +447,51 @@ describe("Video Background Removal — Ownership, Chroma Key, Tracking & Matte S
     // Outside green corner MUST be 0
     expect(refined[4 * w + 4]).toBe(0);
   });
+
+  it("Test 13: protects bright white flat surface with green light spill paired with gray base on green screen", async () => {
+    const w = 96;
+    const h = 96;
+    const rgba = makeCanvasRgba(w, h, (x, y) => {
+      // Multi-tone object: white flat surface catching green bounce + darker gray base
+      if (x >= 20 && x < 76 && y >= 22 && y < 56) return [230, 248, 234];
+      if (x >= 20 && x < 76 && y >= 56 && y < 78) return [86, 92, 100];
+      return [24, 195, 48];
+    });
+
+    const bg = detectVideoBackground([rgba], w, h);
+    expect(bg.backgroundType).toBe("green-screen");
+
+    // Even if ownership mask drops on the white top (e.g., 0.25) while owning only the gray base (0.95),
+    // spill-safe YCbCr keyer must never erase the white flat top!
+    const lowWhiteOwnership = new Float32Array(w * h);
+    for (let y = 56; y < 78; y++) {
+      for (let x = 20; x < 76; x++) lowWhiteOwnership[y * w + x] = 0.95;
+    }
+    const alpha = applyOwnershipProtectedChromaKey(rgba, lowWhiteOwnership, w, h, {
+      targetColorMode: "green",
+      detectedBgRgb: bg.dominantRgb,
+      customHex: bg.dominantHex,
+      tolerance: 55,
+      softness: 25,
+      lightingVariation: bg.lightingVariation,
+    });
+
+    expect(alpha[36 * w + 48]).toBe(1); // white flat top stays 1.0
+    expect(alpha[66 * w + 48]).toBe(1); // gray base stays 1.0
+    expect(alpha[8 * w + 8]).toBe(0);   // green screen removed cleanly
+
+    // Also verify full processVideoFrame roundtrip keeps white top + gray base at 255
+    const processed = await processVideoFrame(
+      rgba,
+      w,
+      h,
+      bg,
+      DEFAULT_VIDEO_BG_CONTROLS,
+      createInitialTrackingState(),
+      false
+    );
+    expect(processed.rgba[(36 * w + 48) * 4 + 3]).toBe(255);
+    expect(processed.rgba[(66 * w + 48) * 4 + 3]).toBe(255);
+    expect(processed.rgba[(8 * w + 8) * 4 + 3]).toBe(0);
+  });
 });

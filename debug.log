@@ -15,3 +15,7 @@
 [1209/002702.724:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1209/002722.743:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1209/002805.468:WARNING:services\audio\sync_reader.cc:168] ASR: No room in socket buffer.: The pipe is being closed. (0xE8)
+[1209/130317.487:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1209/130322.513:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1209/130332.543:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1209/130352.564:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.

@@ -1,3 +1,4 @@
+import { isConfirmedBackdropColor } from "@/lib/background-removal/maskMath";
 import type { ChromaKeyTargetColor } from "../types/videoBg";
 
 export interface ChromaKeyParams {
@@ -69,6 +70,16 @@ export function applyOwnershipProtectedChromaKey(
   // dark ink or neutral tones on white paper NEVER erase!
   const bgChromaMag = Math.hypot(keyCb - 128, keyCr - 128);
   const lumaWeight = bgChromaMag >= 18 ? 0.14 : 0.95;
+  const inferredKind =
+    params.targetColorMode === "green"
+      ? "green-screen"
+      : params.targetColorMode === "blue"
+        ? "blue-screen"
+        : keyRgb[1] > 60 && keyRgb[1] > Math.max(keyRgb[0], keyRgb[2]) * 1.22
+          ? "green-screen"
+          : keyRgb[2] > 60 && keyRgb[2] > keyRgb[0] * 1.22 && keyRgb[2] > keyRgb[1] * 1.12
+            ? "blue-screen"
+            : "solid";
 
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     const owner = foregroundOwnership[i] ?? 0;
@@ -82,6 +93,16 @@ export function applyOwnershipProtectedChromaKey(
     const r = rgba[p] ?? 0;
     const g = rgba[p + 1] ?? 0;
     const b = rgba[p + 2] ?? 0;
+
+    // Protect bright white/neutral spill-tinted surfaces and non-screen colors on green/blue screens
+    if (
+      (inferredKind === "green-screen" || inferredKind === "blue-screen") &&
+      !isConfirmedBackdropColor(r, g, b, keyRgb[0], keyRgb[1], keyRgb[2], inferredKind)
+    ) {
+      out[i] = 1;
+      continue;
+    }
+
     const [y, cb, cr] = rgbToYCbCr(r, g, b);
 
     const dCb = cb - keyCb;

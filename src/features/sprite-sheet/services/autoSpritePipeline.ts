@@ -1,4 +1,8 @@
 import { sanitizeFilename } from "@/lib/archive/sanitizeFilename";
+import {
+  extractPerimeterBgPalette,
+  redmeanDistance,
+} from "@/lib/background-removal/maskMath";
 import type { FrameTransformConfig } from "@/lib/media/frameTransform";
 import { sortItemsByFilenameSerial } from "@/lib/media/spriteSheet";
 import {
@@ -11,6 +15,7 @@ import type {
   FrameExtractionOptions,
   VideoSourceMetadata,
 } from "@/features/frame-extractor/types";
+import type { BackdropHint } from "@/features/images/background-removal/types/background-removal";
 import { ImageProcessingEngine } from "@/features/images/services/imageEngine";
 import { DEFAULT_IMAGE_OPTIONS } from "@/features/images/types";
 
@@ -172,6 +177,103 @@ export function calculateAutoSpriteFrameEstimate(
   };
 }
 
+async function detectClipBackdropHint(
+  blobs: ReadonlyArray<Blob>
+): Promise<BackdropHint | undefined> {
+  if (blobs.length === 0 || typeof createImageBitmap !== "function") {
+    return undefined;
+  }
+
+  const sampleIndices = Array.from(
+    new Set([
+      0,
+      Math.floor(blobs.length * 0.25),
+      Math.floor(blobs.length * 0.5),
+      Math.floor(blobs.length * 0.8),
+    ])
+  ).filter((idx) => idx >= 0 && idx < blobs.length);
+
+  const size = 64;
+  const canvas =
+    typeof OffscreenCanvas !== "undefined"
+      ? new OffscreenCanvas(size, size)
+      : (() => {
+          const el = document.createElement("canvas");
+          el.width = size;
+          el.height = size;
+          return el;
+        })();
+  const ctx = canvas.getContext("2d", { willReadFrequently: true }) as
+    | CanvasRenderingContext2D
+    | OffscreenCanvasRenderingContext2D
+    | null;
+  if (!ctx) return undefined;
+
+  const candidates: Array<[number, number, number]> = [];
+  for (const idx of sampleIndices) {
+    try {
+      const bitmap = await createImageBitmap(blobs[idx]!);
+      try {
+        ctx.clearRect(0, 0, size, size);
+        ctx.drawImage(bitmap, 0, 0, size, size);
+        const rgba = ctx.getImageData(0, 0, size, size).data;
+        const palette = extractPerimeterBgPalette(rgba, size, size, 3);
+        for (const rgb of palette) {
+          candidates.push(rgb);
+        }
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Skip unreadable frame sample gracefully
+    }
+  }
+
+  if (candidates.length === 0) return undefined;
+
+  // Pick the tightest dominant backdrop color across sampled frames
+  let bestRgb: [number, number, number] = candidates[0]!;
+  let bestScore = -1;
+  for (const c of candidates) {
+    const [r, g, b] = c;
+    const isGreen = g > 75 && g > r * 1.22 && g > b * 1.22;
+    const isBlue = b > 75 && b > r * 1.22 && b > g * 1.16;
+    let matches = 0;
+    for (const o of candidates) {
+      if (redmeanDistance(r, g, b, o[0], o[1], o[2]) <= 48) {
+        matches++;
+      }
+    }
+    const bonus = isGreen || isBlue ? 1.5 : 1;
+    const score = matches * bonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestRgb = c;
+    }
+  }
+
+  const [r, g, b] = bestRgb;
+  const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const chromaSpan = Math.max(r, g, b) - Math.min(r, g, b);
+  let backdropType: BackdropHint["backdropType"] = "solid";
+  if (g > 75 && g > r * 1.22 && g > b * 1.22) {
+    backdropType = "green-screen";
+  } else if (b > 75 && b > r * 1.22 && b > g * 1.16) {
+    backdropType = "blue-screen";
+  } else if (luma >= 0.88 && chromaSpan <= 28) {
+    backdropType = "white";
+  } else if (luma <= 0.13 && chromaSpan <= 28) {
+    backdropType = "black";
+  } else if (bestScore < 2) {
+    return undefined;
+  }
+
+  return {
+    backdropType,
+    dominantBorderRgb: bestRgb,
+  };
+}
+
 /**
  * Executes the end-to-end automated pipeline:
  * 1) Crop video to selected frame size/aspect (e.g., 1:1 square) & extract frames as PNG
@@ -305,7 +407,13 @@ export async function runAutoSpritePipeline(
     ).items;
   }
 
-  // Stage 2: Per-Frame AI Background Removal with live frame progress & live sheet update
+  // Stage 2: Establish clip-level backdrop consensus across early/mid/late frames
+  // so edge-grazed frames inherit exact screen color rather than misrouting to portrait AI.
+  const clipBackdropHint = await detectClipBackdropHint(
+    uniformed.map((u) => u.blob)
+  );
+
+  // Per-Frame AI Background Removal with live frame progress & live sheet update
   const cutoutFrames: Array<{ name: string; blob: Blob }> = [];
   const total = uniformed.length;
 
@@ -350,6 +458,7 @@ export async function runAutoSpritePipeline(
           lossless: true,
           resizeMode: "original",
           backgroundFill: "transparent",
+          backdropHint: clipBackdropHint,
         },
       },
       {

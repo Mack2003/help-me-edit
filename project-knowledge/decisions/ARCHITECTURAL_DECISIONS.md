@@ -176,6 +176,18 @@
   3. **Solid Foreground Core Lock & Crisp Edge Band:** Lock `definiteFg >= 0.72` and confident interior pixels (`raw >= 0.88`) strictly to `alpha = 1.0`, restrict Guided Filter & feathering solely to the outer/hole boundary transition band, and replace blind video pinhole filling with color-aware pocket cleaning (`cleanInteriorPocketsColorAware`).
 - **Consequences:** Solid foreground bodies stay 100% opaque (`255` alpha, zero washed-out/faded appearance), thin text/letters and enclosed counters (`O`/`A`/`e`/`B`/`i`/`j`) separate cleanly from shaded paper or colored backdrops, and interior body parts sharing a backdrop color remain protected.
 
+---
+
+## ADR-018 — Multi-Tone Object Preservation, Commercial-Safe General Matting (`ISNet-q8` / `BiRefNet-lite-512`), & Spill-Tolerant Chroma Protection
+- **Status:** Accepted (Experimental Upgrade)
+- **Context:** Multi-tone objects combining bright flat white surfaces (catching green bounce spill) with darker/gray bases—as well as non-human sprites cropped near frame edges—suffered partial erasure in `src/features/images/background-removal/` and `src/features/videos/background-removal/`. Root causes: (1) `chromaKeyEngine.ts` forced `lumaWeight = 0.14` on green/blue screens without a white/neutral spill purity guard, (2) `image-analyser.ts` rejected `green-screen`/`blue-screen` detection when cropped foreground touched `>28%` of perimeter (`borderInlierRatio < 0.72`), (3) `model-router.ts` routed non-portrait WASM scenes to human-portrait `Xenova/modnet`, (4) `chroma-key-engine.ts` (`fuseSegmentationWithChroma`) allowed low `ai < 0.48` scores to erase enclosed/non-background parts (`ck >= 0.99`), and (5) `matte-refinement.ts` RGB un-mixing darkened bright edge pixels.
+- **Decision:**
+  1. **Commercial-Safe General Object Segmentation (`onnxSessionLoader.ts` + `model-metadata.ts` + `tensorPreprocess.ts`):** Add `"imagenet"` normalization (`mean=[0.485,0.456,0.406]`, `std=[0.229,0.224,0.225]`) and `"q8"` quantized dtype support; register `isnet` (`onnx-community/ISNet-ONNX`, Apache-2.0, `1024×1024`, `q8` ~44 MB) as the non-portrait WASM fallback replacing portrait-only `MODNet` for general objects, alongside optional `birefnet-lite` (`studioludens/birefnet-lite-512`, MIT, `512×512`), while keeping `ormbg` (Apache-2.0, `1024×1024` `fp16`) as WebGPU primary. Exclude non-commercial `briaai/RMBG-*`.
+  2. **Spill-Tolerant Green/Blue Screen Discrimination (`maskMath.ts`, `chromaKeyEngine.ts`, `chroma-key-engine.ts`):** Add shared `isConfirmedBackdropPixel` checks requiring genuine screen-hue purity (`G - max(R, B)` / `B - max(R, G)`) and rejecting bright white/neutral spill-tinted surfaces (`min(R, B)` high with low excess ratio). Preserve full luminance weighting on bright neutrals so white tops never merge into green screens.
+  3. **Edge-Grazed Screen Recognition, Non-Bg Hard Protection & Clip Consensus (`image-analyser.ts`, `chroma-key-engine.ts`, `matte-refinement.ts`, `autoSpritePipeline.ts`):** Lower perimeter inlier threshold to `>= 0.22` when dominant cluster shows saturated screen purity (`>= 0.86`); propagate optional `backdropHint` from `autoSpritePipeline.ts` into `ImageProcessingEngine`; prevent `fuseSegmentationWithChroma` from letting low `ai` erase non-backdrop pixels (`ck >= 0.92 && !isBgPixel`); and apply luminance-safe green/blue channel despill along edges on chroma screens instead of dark RGB subtraction.
+- **Consequences:** Multi-tone white + gray objects, edge-grazed sprites, and non-human objects remain intact at full `255` alpha on both green/solid screens and complex scenes under permissive MIT/Apache-2.0 licenses.
+
+
 
 
 
