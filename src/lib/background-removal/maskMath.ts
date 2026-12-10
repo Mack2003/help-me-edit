@@ -1210,10 +1210,27 @@ export function computeAdaptiveBackdropExclusionMask(
   return result;
 }
 
+function rgbHueDegrees(r: number, g: number, b: number): number {
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const delta = maxC - minC;
+  if (delta <= 1e-3) return 0;
+  let h = 0;
+  if (maxC === r) h = ((g - b) / delta) % 6;
+  else if (maxC === g) h = (b - r) / delta + 2;
+  else h = (r - g) / delta + 4;
+  h *= 60;
+  return h < 0 ? h + 360 : h;
+}
+
+function circularHueDistance(h1: number, h2: number): number {
+  const d = Math.abs(h1 - h2) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
 /**
- * Distinguishes true chroma screen pixels (including shadowed screen regions) from
- * bright white/neutral surfaces with green/blue bounce spill or non-backdrop hues
- * (e.g., teal doors or white object tops on a green screen).
+ * Distinguishes true chroma screen pixels (including shadowed screen & bright additive
+ * screen glow) from bright white/neutral spill surfaces and pastel/mint/teal object paints.
  */
 export function isConfirmedBackdropColor(
   r: number,
@@ -1225,6 +1242,13 @@ export function isConfirmedBackdropColor(
   backdropType: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none" = "solid",
   toleranceDist = 52
 ): boolean {
+  const sum = r + g + b + 1e-3;
+  const bgSum = bgR + bgG + bgB + 1e-3;
+  const gNorm = g / sum;
+  const bNorm = b / sum;
+  const bgGNorm = bgG / bgSum;
+  const bgBNorm = bgB / bgSum;
+
   const isGreenBg =
     backdropType === "green-screen" ||
     (backdropType !== "white" &&
@@ -1233,11 +1257,32 @@ export function isConfirmedBackdropColor(
       bgG > Math.max(bgR, bgB) * 1.2);
   if (isGreenBg) {
     const maxRB = Math.max(r, b);
+    const minRB = Math.min(r, b);
     const excess = g - maxRB;
     const purity = excess / Math.max(1, g);
-    // Reject bright neutral/white spill-tinted surfaces and teal/cyan non-screen colors
+    const minorRatio = minRB / Math.max(1, g);
+    // Reject bright neutral/white spill-tinted surfaces and pastel mint/sage/teal object paints
     if (g <= maxRB * 1.15 || excess < 16 || purity < 0.14) {
       return false;
+    }
+    if (minorRatio >= 0.42 && purity < 0.44) {
+      return false;
+    }
+    // Anchor against sampled green screen hue & channel dominance so both dark shadow
+    // green and warm headlight glow green classify as screen while mint/cyan paints do not
+    if (bgG > 60 && bgG > Math.max(bgR, bgB) * 1.2) {
+      const bgPurity = (bgG - Math.max(bgR, bgB)) / Math.max(1, bgG);
+      const hueDiff = circularHueDistance(
+        rgbHueDegrees(r, g, b),
+        rgbHueDegrees(bgR, bgG, bgB)
+      );
+      const maxHueShift = 22 + Math.min(18, toleranceDist * 0.16);
+      if (hueDiff > maxHueShift || purity < Math.max(0.28, bgPurity * 0.45)) {
+        return false;
+      }
+      if (bgGNorm - gNorm > 0.25 || (bgGNorm - gNorm > 0.15 && purity < 0.5)) {
+        return false;
+      }
     }
     return true;
   }
@@ -1251,15 +1296,221 @@ export function isConfirmedBackdropColor(
       bgB > bgG * 1.14);
   if (isBlueBg) {
     const maxRG = Math.max(r, g);
+    const minRG = Math.min(r, g);
     const excess = b - maxRG;
     const purity = excess / Math.max(1, b);
+    const minorRatio = minRG / Math.max(1, b);
     if (b <= maxRG * 1.15 || excess < 16 || purity < 0.14) {
       return false;
+    }
+    if (minorRatio >= 0.42 && purity < 0.44) {
+      return false;
+    }
+    if (bgB > 60 && bgB > bgR * 1.2 && bgB > bgG * 1.14) {
+      const bgPurity = (bgB - Math.max(bgR, bgG)) / Math.max(1, bgB);
+      const hueDiff = circularHueDistance(
+        rgbHueDegrees(r, g, b),
+        rgbHueDegrees(bgR, bgG, bgB)
+      );
+      const maxHueShift = 22 + Math.min(18, toleranceDist * 0.16);
+      if (hueDiff > maxHueShift || purity < Math.max(0.28, bgPurity * 0.45)) {
+        return false;
+      }
+      if (bgBNorm - bNorm > 0.25 || (bgBNorm - bNorm > 0.15 && purity < 0.5)) {
+        return false;
+      }
     }
     return true;
   }
 
   return redmeanDistance(r, g, b, bgR, bgG, bgB) <= toleranceDist;
+}
+
+/**
+ * Shape-first object completion: expands strictly from high-confidence AI object seeds
+ * (`mask >= 0.80` & non-backdrop) across smooth continuous non-backdrop surface gradients
+ * (`redmean <= 34`). Recovering dipped saliency regions (such as pastel/mint car doors
+ * next to confident roofs/tires) without EVER promoting disconnected exterior green halos.
+ */
+export function propagateConnectedObjectShape(
+  mask: Float32Array,
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  backdropType: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none",
+  bgRgb: Readonly<[number, number, number]>,
+  visitedExteriorBg?: Uint8Array
+): Float32Array {
+  const n = width * height;
+  const out = new Float32Array(mask);
+  const visited = new Uint8Array(n);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  const [bgR, bgG, bgB] = bgRgb;
+
+  for (let i = 0; i < n; i++) {
+    if ((mask[i] ?? 0) >= 0.8 && !(visitedExteriorBg?.[i])) {
+      const p = i * 4;
+      if (
+        !isConfirmedBackdropColor(
+          rgba[p] ?? 0,
+          rgba[p + 1] ?? 0,
+          rgba[p + 2] ?? 0,
+          bgR,
+          bgG,
+          bgB,
+          backdropType,
+          56
+        )
+      ) {
+        visited[i] = 1;
+        queue[tail++] = i;
+      }
+    }
+  }
+
+  while (head < tail) {
+    const cur = queue[head++]!;
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    const cp = cur * 4;
+    const cr = rgba[cp] ?? 0;
+    const cg = rgba[cp + 1] ?? 0;
+    const cb = rgba[cp + 2] ?? 0;
+
+    const tryNeighbor = (nx: number, ny: number) => {
+      const ni = ny * width + nx;
+      if (visited[ni]) return;
+      if (visitedExteriorBg?.[ni] && (mask[ni] ?? 0) < 0.4) return;
+      const np = ni * 4;
+      const nr = rgba[np] ?? 0;
+      const ng = rgba[np + 1] ?? 0;
+      const nb = rgba[np + 2] ?? 0;
+
+      if (isConfirmedBackdropColor(nr, ng, nb, bgR, bgG, bgB, backdropType, 62)) return;
+      if (redmeanDistance(cr, cg, cb, nr, ng, nb) > 34) return;
+
+      visited[ni] = 1;
+      queue[tail++] = ni;
+      if ((out[ni] ?? 0) < 0.94) {
+        out[ni] = 0.96;
+      }
+    };
+
+    if (cx > 0) tryNeighbor(cx - 1, cy);
+    if (cx + 1 < width) tryNeighbor(cx + 1, cy);
+    if (cy > 0) tryNeighbor(cx, cy - 1);
+    if (cy + 1 < height) tryNeighbor(cx, cy + 1);
+  }
+
+  return out;
+}
+
+/**
+ * Peels exterior-connected screen halos, headlight green blooms, and dark shadow fringes
+ * starting strictly from transparent exterior (`mask <= 0.14`), stopping cleanly at
+ * sharp non-screen object outlines (mint paint, bumpers, headlights, dark tires, leaves).
+ */
+export function peelExteriorScreenHalo(
+  mask: Float32Array,
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  exteriorPalette: ReadonlyArray<[number, number, number]>,
+  backdropType: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none" = "solid",
+  options: { maxDepth?: number; refineMode?: boolean } = {}
+): Float32Array {
+  const n = width * height;
+  if (n === 0 || exteriorPalette.length === 0) return mask;
+  const isKeyedScreen = backdropType === "green-screen" || backdropType === "blue-screen";
+  const refineMode = Boolean(options.refineMode);
+  const maxDepth = options.maxDepth ?? (refineMode ? 24 : 18);
+  const out = new Float32Array(mask);
+  const depth = new Int16Array(n);
+  depth.fill(-1);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+
+  for (let i = 0; i < n; i++) {
+    if ((out[i] ?? 0) <= 0.14) {
+      depth[i] = 0;
+      queue[tail++] = i;
+    }
+  }
+
+  const domBg = exteriorPalette[0]!;
+  while (head < tail) {
+    const cur = queue[head++]!;
+    const d = depth[cur]!;
+    if (d >= maxDepth) continue;
+    const x = cur % width;
+    const y = (cur - x) / width;
+
+    const visit = (ni: number) => {
+      if (depth[ni] !== -1) return;
+      const curA = out[ni] ?? 0;
+      const p = ni * 4;
+      const r = rgba[p] ?? 0;
+      const g = rgba[p + 1] ?? 0;
+      const b = rgba[p + 2] ?? 0;
+
+      let shouldPeel = false;
+      if (isKeyedScreen) {
+        const confirmed = isConfirmedBackdropColor(
+          r,
+          g,
+          b,
+          domBg[0],
+          domBg[1],
+          domBg[2],
+          backdropType,
+          68
+        );
+        const paletteMatch = nearestPaletteRgb(r, g, b, exteriorPalette).dist;
+        const maxAlphaToPeel =
+          paletteMatch <= 46 ? 0.99 : confirmed ? (refineMode ? 0.97 : 0.93) : 0;
+        if (confirmed && curA < maxAlphaToPeel) {
+          shouldPeel = true;
+        } else if (
+          backdropType === "green-screen" &&
+          g - Math.max(r, b) >= 44 &&
+          Math.min(r, b) <= g * 0.4 &&
+          paletteMatch <= 135 &&
+          curA < 0.92
+        ) {
+          shouldPeel = true;
+        } else if (
+          backdropType === "blue-screen" &&
+          b - Math.max(r, g) >= 44 &&
+          Math.min(r, g) <= b * 0.4 &&
+          paletteMatch <= 135 &&
+          curA < 0.92
+        ) {
+          shouldPeel = true;
+        }
+      } else if (backdropType !== "none") {
+        const bgDist = nearestPaletteRgb(r, g, b, exteriorPalette).dist;
+        if (bgDist <= (refineMode ? 38 : 30) && curA < (refineMode ? 0.8 : 0.68)) {
+          shouldPeel = true;
+        }
+      }
+
+      if (shouldPeel) {
+        out[ni] = 0;
+        depth[ni] = d + 1;
+        queue[tail++] = ni;
+      }
+    };
+
+    if (x > 0) visit(cur - 1);
+    if (x + 1 < width) visit(cur + 1);
+    if (y > 0) visit(cur - width);
+    if (y + 1 < height) visit(cur + width);
+  }
+
+  return out;
 }
 
 /**
@@ -1469,6 +1720,8 @@ export function buildRefinedMaskFromExistingCutout(
 export interface BrushAutoRefineOptions {
   /** Per-pixel strength [0..255] painted by user to remove; optional on auto-only refine */
   brushRemoveMask?: Uint8Array;
+  /** Analyze brushed pixels vs connected adjacent object surfaces before removing (default true) */
+  analyzeBeforeRemove?: boolean;
   /** Optional RGB backup of pre-edit pixels for restoring accidentally brushed spots */
   originalRgba?: Uint8ClampedArray;
   /** Optional known backdrop color hint from initial segmentation */
@@ -1483,15 +1736,17 @@ export interface BrushAutoRefineResult {
   rgba: Uint8ClampedArray;
   alphaUint8: Uint8Array;
   brushedRemovedPixels: number;
+  protectedObjectPixels: number;
   autoRefinedPixels: number;
 }
 
 /**
  * Interactive + automatic post-cutout refinement operating strictly on an edited output:
- * 1) Removes user-brushed regions (`brushRemoveMask > 0`) and samples their colors.
- * 2) Learns backdrop/fringe colors from both brushed pixels and any existing semi-transparent rim.
- * 3) Auto-scans the entire image to remove other matching trapped interior background pockets
- *    and remaining semi-transparent colored border halos without harming solid foreground objects.
+ * 1) When `analyzeBeforeRemove` is enabled (default), inspects connected untouched object
+ *    surfaces around the brush stroke vs. backdrop/pocket/rim candidates so accidental
+ *    overlaps never delete necessary object parts while targeted background/pockets vanish.
+ * 2) Learns backdrop/fringe colors from both removed pixels and semi-transparent rims.
+ * 3) Auto-scans the entire image to strip remaining matching trapped pockets & halos cleanly.
  */
 export function refineCutoutWithBrushAndAutoScan(
   currentRgba: Uint8ClampedArray,
@@ -1505,27 +1760,227 @@ export function refineCutoutWithBrushAndAutoScan(
       rgba: new Uint8ClampedArray(0),
       alphaUint8: new Uint8Array(0),
       brushedRemovedPixels: 0,
+      protectedObjectPixels: 0,
       autoRefinedPixels: 0,
     };
   }
 
   const brushMask = options.brushRemoveMask;
+  const analyzeBeforeRemove = options.analyzeBeforeRemove !== false;
   const passLevel = Math.max(1, options.passLevel ?? 1);
   const preCutout = analyzePreCutoutAlpha(currentRgba, width, height);
 
-  // Sample dominant RGB clusters inside the area brushed by the user so matching
-  // trapped pockets or halos elsewhere in the image are automatically discovered & removed
+  // Sample adjacent untouched solid object colors immediately outside the brush stroke
+  // so analyzing mode protects connected foreground object parts overlapping the cursor
+  const objBuckets = new Map<
+    number,
+    { count: number; sumR: number; sumG: number; sumB: number }
+  >();
+  let minBx = width;
+  let maxBx = -1;
+  let minBy = height;
+  let maxBy = -1;
+
+  if (brushMask) {
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if ((brushMask[y * width + x] ?? 0) >= 96) {
+          if (x < minBx) minBx = x;
+          if (x > maxBx) maxBx = x;
+          if (y < minBy) minBy = y;
+          if (y > maxBy) maxBy = y;
+        }
+      }
+    }
+  }
+
+  const hasBrushStroke = maxBx >= minBx && maxBy >= minBy;
+  const pad = 12;
+  const roiX0 = hasBrushStroke ? Math.max(0, minBx - pad) : 0;
+  const roiX1 = hasBrushStroke ? Math.min(width - 1, maxBx + pad) : -1;
+  const roiY0 = hasBrushStroke ? Math.max(0, minBy - pad) : 0;
+  const roiY1 = hasBrushStroke ? Math.min(height - 1, maxBy + pad) : -1;
+
+  if (brushMask && hasBrushStroke) {
+    for (let y = roiY0; y <= roiY1; y++) {
+      for (let x = roiX0; x <= roiX1; x++) {
+        const idx = y * width + x;
+        if ((brushMask[idx] ?? 0) >= 48) continue;
+        const p = idx * 4;
+        if ((currentRgba[p + 3] ?? 0) < 224) continue;
+        const r = currentRgba[p] ?? 0;
+        const g = currentRgba[p + 1] ?? 0;
+        const b = currentRgba[p + 2] ?? 0;
+        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        const entry = objBuckets.get(key);
+        if (entry) {
+          entry.count++;
+          entry.sumR += r;
+          entry.sumG += g;
+          entry.sumB += b;
+        } else {
+          objBuckets.set(key, { count: 1, sumR: r, sumG: g, sumB: b });
+        }
+      }
+    }
+  }
+
+  const adjacentObjectPalette: Array<[number, number, number]> = Array.from(objBuckets.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6)
+    .map(
+      (c): [number, number, number] => [
+        Math.round(c.sumR / c.count),
+        Math.round(c.sumG / c.count),
+        Math.round(c.sumB / c.count),
+      ]
+    );
+
+  // Build known backdrop context before evaluating individual brushed pixels
+  const knownBgSeedPalette: Array<[number, number, number]> = [
+    ...(options.backdropHint?.dominantBorderRgb ? [options.backdropHint.dominantBorderRgb] : []),
+    ...preCutout.fringePalette,
+  ];
+  const prelimBackdrop =
+    options.backdropHint && options.backdropHint.backdropType !== "none"
+      ? options.backdropHint.backdropType
+      : preCutout.inferredBackdropType;
+  const prelimDomBg = knownBgSeedPalette[0] ?? [0, 0, 0];
+
+  // Collect candidate background vs. protected-object decisions under the brush stroke
+  const protectedObjectMask = new Uint8Array(n);
   const brushBuckets = new Map<
     number,
     { count: number; sumR: number; sumG: number; sumB: number }
   >();
   let brushedRemovedPixels = 0;
+  let protectedObjectPixels = 0;
 
-  if (brushMask) {
-    for (let i = 0, p = 0; i < n; i++, p += 4) {
-      const bm = brushMask[i] ?? 0;
-      const a = currentRgba[p + 3] ?? 0;
-      if (bm >= 96 && a >= 12) {
+  if (brushMask && hasBrushStroke) {
+    if (analyzeBeforeRemove) {
+      // Smooth object-surface continuation from untouched solid foreground around the ROI
+      // into brushed pixels so connected object surfaces (not matching backdrop) are spared
+      const roiW = roiX1 - roiX0 + 1;
+      const roiH = roiY1 - roiY0 + 1;
+      const visitedObj = new Uint8Array(roiW * roiH);
+      const q = new Int32Array(roiW * roiH);
+      let head = 0;
+      let tail = 0;
+
+      for (let y = roiY0; y <= roiY1; y++) {
+        for (let x = roiX0; x <= roiX1; x++) {
+          const idx = y * width + x;
+          if ((brushMask[idx] ?? 0) >= 48) continue;
+          const p = idx * 4;
+          if ((currentRgba[p + 3] ?? 0) < 220) continue;
+          const r = currentRgba[p] ?? 0;
+          const g = currentRgba[p + 1] ?? 0;
+          const b = currentRgba[p + 2] ?? 0;
+          const isScreenBackdrop =
+            (prelimBackdrop === "green-screen" || prelimBackdrop === "blue-screen") &&
+            knownBgSeedPalette.length > 0 &&
+            isConfirmedBackdropColor(
+              r,
+              g,
+              b,
+              prelimDomBg[0],
+              prelimDomBg[1],
+              prelimDomBg[2],
+              prelimBackdrop,
+              60
+            );
+          if (isScreenBackdrop) continue;
+
+          const localIdx = (y - roiY0) * roiW + (x - roiX0);
+          visitedObj[localIdx] = 1;
+          q[tail++] = localIdx;
+        }
+      }
+
+      while (head < tail) {
+        const curLocal = q[head++]!;
+        const lx = curLocal % roiW;
+        const ly = (curLocal - lx) / roiW;
+        const cx = roiX0 + lx;
+        const cy = roiY0 + ly;
+        const cp = (cy * width + cx) * 4;
+        const cr = currentRgba[cp] ?? 0;
+        const cg = currentRgba[cp + 1] ?? 0;
+        const cb = currentRgba[cp + 2] ?? 0;
+
+        const visitNeighbor = (nlx: number, nly: number) => {
+          const nLocal = nly * roiW + nlx;
+          if (visitedObj[nLocal]) return;
+          const nx = roiX0 + nlx;
+          const ny = roiY0 + nly;
+          const nIdx = ny * width + nx;
+          const bm = brushMask[nIdx] ?? 0;
+          const np = nIdx * 4;
+          const na = currentRgba[np + 3] ?? 0;
+          if (na < 200) return;
+
+          const nr = currentRgba[np] ?? 0;
+          const ng = currentRgba[np + 1] ?? 0;
+          const nb = currentRgba[np + 2] ?? 0;
+
+          if (redmeanDistance(cr, cg, cb, nr, ng, nb) > 32) return;
+
+          // Never protect pixels matching confirmed green/blue screen or clear known-backdrop colors
+          const isConfirmedScreen =
+            (prelimBackdrop === "green-screen" || prelimBackdrop === "blue-screen") &&
+            knownBgSeedPalette.length > 0 &&
+            isConfirmedBackdropColor(
+              nr,
+              ng,
+              nb,
+              prelimDomBg[0],
+              prelimDomBg[1],
+              prelimDomBg[2],
+              prelimBackdrop,
+              64
+            );
+          if (isConfirmedScreen) return;
+          if (
+            knownBgSeedPalette.length > 0 &&
+            nearestPaletteRgb(nr, ng, nb, knownBgSeedPalette).dist <= 38
+          ) {
+            return;
+          }
+
+          if (
+            adjacentObjectPalette.length > 0 &&
+            nearestPaletteRgb(nr, ng, nb, adjacentObjectPalette).dist > 42
+          ) {
+            return;
+          }
+
+          visitedObj[nLocal] = 1;
+          q[tail++] = nLocal;
+          if (bm >= 48) {
+            protectedObjectMask[nIdx] = 1;
+          }
+        };
+
+        if (lx > 0) visitNeighbor(lx - 1, ly);
+        if (lx + 1 < roiW) visitNeighbor(lx + 1, ly);
+        if (ly > 0) visitNeighbor(lx, ly - 1);
+        if (ly + 1 < roiH) visitNeighbor(lx, ly + 1);
+      }
+    }
+
+    for (let y = roiY0; y <= roiY1; y++) {
+      for (let x = roiX0; x <= roiX1; x++) {
+        const i = y * width + x;
+        const p = i * 4;
+        const bm = brushMask[i] ?? 0;
+        const a = currentRgba[p + 3] ?? 0;
+        if (bm < 96 || a < 12) continue;
+
+        if (analyzeBeforeRemove && protectedObjectMask[i]) {
+          protectedObjectPixels++;
+          continue;
+        }
+
         brushedRemovedPixels++;
         const r = currentRgba[p] ?? 0;
         const g = currentRgba[p + 1] ?? 0;
@@ -1555,11 +2010,10 @@ export function refineCutoutWithBrushAndAutoScan(
       ]
     );
 
-  // Merge user-brushed colors, known backdrop hint, and existing semi-transparent rim colors
+  // Merge removed-background stroke samples, known backdrop hint, and existing semi-transparent rim colors
   const combinedPalette: Array<[number, number, number]> = [
     ...brushPalette,
-    ...(options.backdropHint?.dominantBorderRgb ? [options.backdropHint.dominantBorderRgb] : []),
-    ...preCutout.fringePalette,
+    ...knownBgSeedPalette,
   ];
 
   // Fallback exterior perimeter palette if image was opaque (never cut yet)
@@ -1568,10 +2022,7 @@ export function refineCutoutWithBrushAndAutoScan(
       ? combinedPalette
       : extractPerimeterBgPalette(currentRgba, width, height, 4);
 
-  let effectiveBackdrop =
-    options.backdropHint && options.backdropHint.backdropType !== "none"
-      ? options.backdropHint.backdropType
-      : preCutout.inferredBackdropType;
+  let effectiveBackdrop = prelimBackdrop;
   if (effectiveBackdrop === "none" && brushPalette.length > 0) {
     const [r, g, b] = brushPalette[0]!;
     if (g > 75 && g > r * 1.18 && g > b * 1.18) effectiveBackdrop = "green-screen";
@@ -1580,6 +2031,7 @@ export function refineCutoutWithBrushAndAutoScan(
   }
 
   const workingMask = new Float32Array(n);
+  const probeMask = new Float32Array(n);
   const initialAlpha = new Float32Array(n);
   const domBg = effectivePalette[0] ?? [0, 0, 0];
   const isScreen =
@@ -1590,14 +2042,17 @@ export function refineCutoutWithBrushAndAutoScan(
     initialAlpha[i] = baseA;
 
     const bm = brushMask ? (brushMask[i] ?? 0) / 255 : 0;
-    if (bm >= 0.5) {
+    const isProtected = analyzeBeforeRemove && protectedObjectMask[i] === 1;
+    if (bm >= 0.5 && !isProtected) {
       workingMask[i] = 0;
+      probeMask[i] = 0;
       continue;
     }
 
-    let nextA = bm > 0 ? Math.max(0, baseA * (1 - bm)) : baseA;
+    let nextA = bm > 0 && !isProtected ? Math.max(0, baseA * (1 - bm)) : baseA;
     if (nextA <= 0.04) {
       workingMask[i] = 0;
+      probeMask[i] = 0;
       continue;
     }
 
@@ -1618,23 +2073,25 @@ export function refineCutoutWithBrushAndAutoScan(
       }
     }
 
-    // 2. Expose candidate trapped pockets matching user-brushed colors or confirmed screen hue
-    // so cleanInteriorPocketsColorAware validates contrast against surrounding object ring
+    workingMask[i] = nextA;
+
+    // 2. Build non-destructive probe mask so opaque candidates matching brushPalette or
+    // confirmed screen hue are ONLY cleared when confirmed as genuine enclosed pockets
+    let probeA = nextA;
     if (nextA >= 0.75) {
       if (
         isScreen &&
         isConfirmedBackdropColor(r, g, b, domBg[0], domBg[1], domBg[2], effectiveBackdrop, 52)
       ) {
-        nextA = 0.25;
+        probeA = 0.25;
       } else if (
         brushPalette.length > 0 &&
         nearestPaletteRgb(r, g, b, brushPalette).dist <= 40 + passLevel * 6
       ) {
-        nextA = 0.28;
+        probeA = 0.28;
       }
     }
-
-    workingMask[i] = nextA;
+    probeMask[i] = probeA;
   }
 
   // Also scrub any semi-transparent pixels touching transparent exterior that lean strongly
@@ -1698,6 +2155,7 @@ export function refineCutoutWithBrushAndAutoScan(
 
       if (bgDist <= 68 && fgDist > Math.max(bgDist * 1.24, bgDist + 10)) {
         borderScrubbed[idx] = 0;
+        probeMask[idx] = 0;
       } else if (fgW > 0) {
         const bgRgb = nearestPaletteRgb(r, g, b, effectivePalette).rgb;
         const tOpt = computeOpticalForegroundFraction(r, g, b, bgRgb, [
@@ -1707,14 +2165,15 @@ export function refineCutoutWithBrushAndAutoScan(
         ]);
         if (tOpt !== null && tOpt <= 0.16 && a < 0.72) {
           borderScrubbed[idx] = 0;
+          probeMask[idx] = 0;
         }
       }
     }
   }
 
-  // Scan enclosed pockets across the full image using exterior + brush palettes
-  const pocketCleaned = cleanInteriorPocketsColorAware(
-    borderScrubbed,
+  // Scan enclosed pockets cleanly on probeMask; commit zeroed holes ONLY when confirmed
+  const pocketProbed = cleanInteriorPocketsColorAware(
+    probeMask,
     currentRgba,
     width,
     height,
@@ -1727,6 +2186,13 @@ export function refineCutoutWithBrushAndAutoScan(
       aggressive: true,
     }
   );
+
+  const pocketCleaned = new Float32Array(borderScrubbed);
+  for (let i = 0; i < n; i++) {
+    if ((pocketProbed[i] ?? 1) <= 0.05) {
+      pocketCleaned[i] = 0;
+    }
+  }
 
   // Compose refined output RGBA with luminance-safe edge spill decontamination
   const outRgba = new Uint8ClampedArray(n * 4);
@@ -1818,6 +2284,344 @@ export function refineCutoutWithBrushAndAutoScan(
     rgba: outRgba,
     alphaUint8,
     brushedRemovedPixels,
+    protectedObjectPixels,
     autoRefinedPixels,
+  };
+}
+
+export interface SmartRestoreOptions {
+  /** Un-erased original source RGBA pixels */
+  originalRgba: Uint8ClampedArray;
+  /** User-painted stroke mask [0..255] marking missing body region to recover */
+  restoreBrushMask: Uint8Array;
+  /** Optional known backdrop metadata from initial pass */
+  backdropHint?: {
+    backdropType: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none";
+    dominantBorderRgb?: [number, number, number];
+  };
+}
+
+export interface SmartRestoreResult {
+  rgba: Uint8ClampedArray;
+  alphaUint8: Uint8Array;
+  brushedRestoredPixels: number;
+  smartExpandedPixels: number;
+}
+
+/**
+ * Dynamic object-aware restoration from original unedited pixels:
+ * - Reads erased/missing foreground pixels under the user's brush from `originalRgba`
+ *   while rejecting confirmed backdrop screen colors.
+ * - Dynamically expands across connected object surfaces & missed tiny adjacent details
+ *   matching the brushed body tone / local continuous shading without restoring backdrop.
+ */
+export function smartRestoreFromOriginalWithBrush(
+  currentRgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options: SmartRestoreOptions
+): SmartRestoreResult {
+  const n = width * height;
+  const { originalRgba, restoreBrushMask, backdropHint } = options;
+  if (n === 0 || originalRgba.length < n * 4) {
+    const alpha = new Uint8Array(n);
+    for (let i = 0; i < n; i++) alpha[i] = currentRgba[i * 4 + 3] ?? 0;
+    return {
+      rgba: new Uint8ClampedArray(currentRgba),
+      alphaUint8: alpha,
+      brushedRestoredPixels: 0,
+      smartExpandedPixels: 0,
+    };
+  }
+
+  const origPerimeter = extractPerimeterBgPalette(originalRgba, width, height, 4);
+  const preCutout = analyzePreCutoutAlpha(currentRgba, width, height);
+  const exteriorPalette: Array<[number, number, number]> = [
+    ...(backdropHint?.dominantBorderRgb ? [backdropHint.dominantBorderRgb] : []),
+    ...origPerimeter,
+    ...preCutout.fringePalette,
+  ];
+  const domBg = exteriorPalette[0] ?? [0, 0, 0];
+
+  let effectiveBackdrop = backdropHint?.backdropType ?? preCutout.inferredBackdropType;
+  if (effectiveBackdrop === "none" && exteriorPalette.length > 0) {
+    const [br, bg, bb] = domBg;
+    const lum = (0.299 * br + 0.587 * bg + 0.114 * bb) / 255;
+    const span = Math.max(br, bg, bb) - Math.min(br, bg, bb);
+    if (bg > 75 && bg > br * 1.2 && bg > bb * 1.2) effectiveBackdrop = "green-screen";
+    else if (bb > 75 && bb > br * 1.2 && bb > bg * 1.15) effectiveBackdrop = "blue-screen";
+    else if (lum >= 0.88 && span <= 28) effectiveBackdrop = "white";
+    else if (lum <= 0.14 && span <= 28) effectiveBackdrop = "black";
+    else effectiveBackdrop = "solid";
+  }
+
+  const isScreen =
+    effectiveBackdrop === "green-screen" || effectiveBackdrop === "blue-screen";
+  const isBackdropOriginalPx = (r: number, g: number, b: number, origA: number): boolean => {
+    if (origA <= 10) return true;
+    if (isScreen) {
+      return isConfirmedBackdropColor(
+        r,
+        g,
+        b,
+        domBg[0],
+        domBg[1],
+        domBg[2],
+        effectiveBackdrop,
+        58
+      );
+    }
+    return nearestPaletteRgb(r, g, b, exteriorPalette).dist <= 38;
+  };
+
+  // 1. Collect valid non-backdrop foreground seeds & brush ROI bounds
+  const seedBuckets = new Map<
+    number,
+    { count: number; sumR: number; sumG: number; sumB: number }
+  >();
+  let minX = width;
+  let maxX = -1;
+  let minY = height;
+  let maxY = -1;
+  const seedIndices: number[] = [];
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if ((restoreBrushMask[idx] ?? 0) < 96) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      const p = idx * 4;
+      const r = originalRgba[p] ?? 0;
+      const g = originalRgba[p + 1] ?? 0;
+      const b = originalRgba[p + 2] ?? 0;
+      const oa = originalRgba[p + 3] ?? 255;
+      if (isBackdropOriginalPx(r, g, b, oa)) continue;
+
+      seedIndices.push(idx);
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      const entry = seedBuckets.get(key);
+      if (entry) {
+        entry.count++;
+        entry.sumR += r;
+        entry.sumG += g;
+        entry.sumB += b;
+      } else {
+        seedBuckets.set(key, { count: 1, sumR: r, sumG: g, sumB: b });
+      }
+    }
+  }
+
+  const nextMask = new Float32Array(n);
+  const curMask = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = (currentRgba[i * 4 + 3] ?? 0) / 255;
+    nextMask[i] = a;
+    curMask[i] = a;
+  }
+
+  const seedPalette: Array<[number, number, number]> = Array.from(seedBuckets.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6)
+    .map(
+      (c): [number, number, number] => [
+        Math.round(c.sumR / c.count),
+        Math.round(c.sumG / c.count),
+        Math.round(c.sumB / c.count),
+      ]
+    );
+
+  let brushedRestoredPixels = 0;
+  let smartExpandedPixels = 0;
+  const restoredFlag = new Uint8Array(n);
+
+  if (seedIndices.length > 0 && maxX >= minX && maxY >= minY) {
+    const pad = Math.max(24, Math.round(Math.max(width, height) * 0.16));
+    const roiX0 = Math.max(0, minX - pad);
+    const roiX1 = Math.min(width - 1, maxX + pad);
+    const roiY0 = Math.max(0, minY - pad);
+    const roiY1 = Math.min(height - 1, maxY + pad);
+
+    const visited = new Uint8Array(n);
+    const queue = new Int32Array(n);
+    let head = 0;
+    let tail = 0;
+
+    for (const sIdx of seedIndices) {
+      if ((curMask[sIdx] ?? 0) < 0.98) {
+        brushedRestoredPixels++;
+      }
+      nextMask[sIdx] = 1;
+      restoredFlag[sIdx] = 1;
+      visited[sIdx] = 1;
+      queue[tail++] = sIdx;
+    }
+
+    // Also include neighboring opaque object border pixels touching the brush ROI
+    // so restoration seamlessly bridges narrow gaps back to the existing body
+    for (let y = Math.max(roiY0, minY - 4); y <= Math.min(roiY1, maxY + 4); y++) {
+      for (let x = Math.max(roiX0, minX - 4); x <= Math.min(roiX1, maxX + 4); x++) {
+        const idx = y * width + x;
+        if (!visited[idx] && (curMask[idx] ?? 0) >= 0.92) {
+          visited[idx] = 1;
+          queue[tail++] = idx;
+        }
+      }
+    }
+
+    while (head < tail) {
+      const cur = queue[head++]!;
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      const cp = cur * 4;
+      const cr = originalRgba[cp] ?? 0;
+      const cg = originalRgba[cp + 1] ?? 0;
+      const cb = originalRgba[cp + 2] ?? 0;
+
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = cy + dy;
+        if (ny < roiY0 || ny > roiY1) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = cx + dx;
+          if (nx < roiX0 || nx > roiX1) continue;
+          const nb = ny * width + nx;
+          if (visited[nb]) continue;
+
+          // Only expand into erased or semi-transparent pixels needing recovery
+          if ((nextMask[nb] ?? 0) >= 0.96) continue;
+
+          const np = nb * 4;
+          const nr = originalRgba[np] ?? 0;
+          const ng = originalRgba[np + 1] ?? 0;
+          const nbB = originalRgba[np + 2] ?? 0;
+          const nOrigA = originalRgba[np + 3] ?? 255;
+
+          if (isBackdropOriginalPx(nr, ng, nbB, nOrigA)) continue;
+
+          const seedDist = nearestPaletteRgb(nr, ng, nbB, seedPalette).dist;
+          const bgDist = nearestPaletteRgb(nr, ng, nbB, exteriorPalette).dist;
+          const stepDist = redmeanDistance(nr, ng, nbB, cr, cg, cb);
+
+          const matchesSurface =
+            seedDist <= 64 && (isScreen ? bgDist >= 42 : bgDist > Math.max(seedDist * 1.1, 44));
+          const continuousShading = stepDist <= 28 && bgDist >= 52;
+
+          if (matchesSurface || continuousShading) {
+            visited[nb] = 1;
+            nextMask[nb] = 1;
+            restoredFlag[nb] = 1;
+            smartExpandedPixels++;
+            queue[tail++] = nb;
+          }
+        }
+      }
+    }
+
+    // Recover tiny unselected 1-4px foreground pinholes surrounded by restored/object pixels
+    const holeClosed = fillSmallInteriorHoles(
+      nextMask,
+      width,
+      height,
+      0.5,
+      Math.max(24, Math.floor(n * 0.0012))
+    );
+    for (let i = 0; i < n; i++) {
+      if ((nextMask[i] ?? 0) < 0.5 && (holeClosed[i] ?? 0) >= 0.95) {
+        const p = i * 4;
+        const r = originalRgba[p] ?? 0;
+        const g = originalRgba[p + 1] ?? 0;
+        const b = originalRgba[p + 2] ?? 0;
+        const oa = originalRgba[p + 3] ?? 255;
+        if (!isBackdropOriginalPx(r, g, b, oa)) {
+          nextMask[i] = 1;
+          restoredFlag[i] = 1;
+          smartExpandedPixels++;
+        }
+      }
+    }
+  }
+
+  // Composite recovered pixels cleanly from originalRgba (with luminance-safe 1px outer despill)
+  const outRgba = new Uint8ClampedArray(n * 4);
+  const alphaUint8 = new Uint8Array(n);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const p = idx * 4;
+      const a = Math.max(0, Math.min(1, nextMask[idx] ?? 0));
+      const aByte = Math.round(a * 255);
+      alphaUint8[idx] = aByte;
+
+      if (aByte === 0) {
+        outRgba[p] = 0;
+        outRgba[p + 1] = 0;
+        outRgba[p + 2] = 0;
+        outRgba[p + 3] = 0;
+        continue;
+      }
+
+      if (restoredFlag[idx]) {
+        let r = originalRgba[p] ?? 0;
+        let g = originalRgba[p + 1] ?? 0;
+        let b = originalRgba[p + 2] ?? 0;
+
+        // Apply gentle despill ONLY if this restored boundary pixel touches transparent exterior
+        if (isScreen) {
+          let touchesBg = false;
+          for (let dy = -1; dy <= 1 && !touchesBg; dy++) {
+            const ny = y + dy;
+            if (ny < 0 || ny >= height) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = x + dx;
+              if (nx >= 0 && nx < width && (nextMask[ny * width + nx] ?? 0) <= 0.1) {
+                touchesBg = true;
+                break;
+              }
+            }
+          }
+          if (touchesBg) {
+            if (effectiveBackdrop === "green-screen") {
+              const limit = Math.max(r, b) * 1.04 + (r + b) * 0.03;
+              if (g > limit) {
+                const delta = g - limit;
+                r = Math.min(255, Math.round(r + delta * 0.14));
+                g = Math.max(0, Math.round(limit));
+                b = Math.min(255, Math.round(b + delta * 0.1));
+              }
+            } else {
+              const limit = Math.max(r, g) * 1.04 + (r + g) * 0.03;
+              if (b > limit) {
+                const delta = b - limit;
+                r = Math.min(255, Math.round(r + delta * 0.12));
+                g = Math.min(255, Math.round(g + delta * 0.12));
+                b = Math.max(0, Math.round(limit));
+              }
+            }
+          }
+        }
+
+        outRgba[p] = r;
+        outRgba[p + 1] = g;
+        outRgba[p + 2] = b;
+        outRgba[p + 3] = aByte;
+      } else {
+        outRgba[p] = currentRgba[p] ?? 0;
+        outRgba[p + 1] = currentRgba[p + 1] ?? 0;
+        outRgba[p + 2] = currentRgba[p + 2] ?? 0;
+        outRgba[p + 3] = aByte;
+      }
+    }
+  }
+
+  return {
+    rgba: outRgba,
+    alphaUint8,
+    brushedRestoredPixels,
+    smartExpandedPixels,
   };
 }

@@ -12,7 +12,10 @@ export {
   labelForegroundComponents,
   morphExtremaFloat,
   nearestPaletteRgb,
+  peelExteriorScreenHalo,
+  propagateConnectedObjectShape,
   redmeanDistance,
   refineCutoutWithBrushAndAutoScan,
   removeSmallForegroundIslands,
+  smartRestoreFromOriginalWithBrush,
 } from "@/lib/background-removal/maskMath";

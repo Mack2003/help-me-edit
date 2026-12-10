@@ -19,8 +19,11 @@ import {
   analyzePreCutoutAlpha,
   buildRefinedMaskFromExistingCutout,
   fillSmallInteriorHoles,
+  isConfirmedBackdropColor,
+  peelExteriorScreenHalo,
   refineCutoutWithBrushAndAutoScan,
   removeSmallForegroundIslands,
+  smartRestoreFromOriginalWithBrush,
 } from "./utils/mask-processing";
 
 function makeSolidImage(
@@ -651,5 +654,240 @@ describe("quality assessor anomaly detection", () => {
     expect(result.alphaUint8[15 * w + 48]).toBe(0);
     expect(result.alphaUint8[24 * w + 48]).toBe(255);
     expect(result.alphaUint8[68 * w + 48]).toBe(255);
+  });
+
+  it("protects pastel mint-green body panels on pure green screen even when neural saliency dips", () => {
+    const w = 96;
+    const h = 96;
+    const rgba = makeSolidImage(w, h, [20, 215, 35]);
+
+    // Cream roof (y 24..43), pastel mint lower panel (y 44..67), dark wheel tires (y 62..71)
+    for (let y = 24; y < 44; y++) {
+      for (let x = 22; x < 74; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 240;
+        rgba[p + 1] = 232;
+        rgba[p + 2] = 165;
+      }
+    }
+    for (let y = 44; y < 68; y++) {
+      for (let x = 22; x < 74; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 115;
+        rgba[p + 1] = 200;
+        rgba[p + 2] = 150;
+      }
+    }
+    for (let y = 62; y < 72; y++) {
+      for (let x = 28; x < 40; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 45;
+        rgba[p + 1] = 48;
+        rgba[p + 2] = 52;
+      }
+    }
+
+    expect(
+      isConfirmedBackdropColor(115, 200, 150, 20, 215, 35, "green-screen", 74)
+    ).toBe(false);
+    expect(
+      isConfirmedBackdropColor(24, 212, 38, 20, 215, 35, "green-screen", 74)
+    ).toBe(true);
+
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+    const ck = computeChromaKeyMask(rgba, w, h, analysis);
+    const aiMask = new Float32Array(w * h);
+    for (let y = 24; y < 72; y++) {
+      for (let x = 22; x < 74; x++) {
+        // Simulate AI saliency dropping on the right mint-green side of the van body
+        aiMask[y * w + x] = y >= 44 && x >= 48 ? 0.42 : 0.94;
+      }
+    }
+
+    const fused = fuseSegmentationWithChroma(aiMask, ck, analysis);
+
+    // Outer green screen cleared, while roof, wheel, and low-AI mint body panel stay opaque
+    expect(fused[5 * w + 5]).toBeLessThan(0.05);
+    expect(fused[34 * w + 48]).toBeGreaterThanOrEqual(0.93);
+    expect(fused[66 * w + 34]).toBeGreaterThanOrEqual(0.93);
+    expect(fused[55 * w + 62]).toBeGreaterThanOrEqual(0.95);
+  });
+
+  it("smartRestoreFromOriginalWithBrush dynamically recovers erased object parts and missed tiny details while rejecting grazed green screen", () => {
+    const w = 96;
+    const h = 96;
+    const originalRgba = makeSolidImage(w, h, [20, 215, 35]);
+
+    // Mint camper van body (x 20..76, y 28..72) + cream stripe + thin antenna/trim pixels
+    for (let y = 28; y <= 72; y++) {
+      for (let x = 20; x <= 76; x++) {
+        const p = (y * w + x) * 4;
+        originalRgba[p] = y < 44 ? 236 : 112;
+        originalRgba[p + 1] = y < 44 ? 228 : 196;
+        originalRgba[p + 2] = y < 44 ? 168 : 148;
+      }
+    }
+
+    // Current cutout has half of the mint body erroneously erased (x 20..52, y 44..72)
+    // plus an untouched eroded seam nearby (x 53..55, y 56..58)
+    const currentRgba = new Uint8ClampedArray(originalRgba);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        const isVan = x >= 20 && x <= 76 && y >= 28 && y <= 72;
+        const erroneouslyErased =
+          (x >= 20 && x <= 52 && y >= 44 && y <= 72) ||
+          (x >= 53 && x <= 55 && y >= 56 && y <= 58);
+        if (!isVan || erroneouslyErased) {
+          currentRgba[p] = 0;
+          currentRgba[p + 1] = 0;
+          currentRgba[p + 2] = 0;
+          currentRgba[p + 3] = 0;
+        }
+      }
+    }
+
+    // User paints Smart Restore loosely across part of the erased mint panel AND grazes outer green (x 10..42, y 50..64)
+    const restoreBrushMask = new Uint8Array(w * h);
+    for (let y = 50; y <= 64; y++) {
+      for (let x = 10; x <= 42; x++) {
+        restoreBrushMask[y * w + x] = 255;
+      }
+    }
+
+    const restored = smartRestoreFromOriginalWithBrush(currentRgba, w, h, {
+      originalRgba,
+      restoreBrushMask,
+      backdropHint: {
+        backdropType: "green-screen",
+        dominantBorderRgb: [20, 215, 35],
+      },
+    });
+
+    // Directly brushed erased body recovers cleanly
+    expect(restored.alphaUint8[56 * w + 32]).toBeGreaterThanOrEqual(245);
+    // Adjacent connected missed mint details outside brush box expand dynamically
+    expect(restored.smartExpandedPixels).toBeGreaterThan(200);
+    expect(restored.alphaUint8[68 * w + 46]).toBeGreaterThanOrEqual(245);
+    expect(restored.alphaUint8[57 * w + 54]).toBeGreaterThanOrEqual(245);
+    // Accidentally grazed outer green screen remains transparent
+    expect(restored.alphaUint8[56 * w + 12]).toBe(0);
+    expect(restored.alphaUint8[56 * w + 18]).toBe(0);
+  });
+
+  it("peels bright headlight green flare and dark tire-shadow green without promoting halos to foreground", () => {
+    const w = 96;
+    const h = 96;
+    const rgba = makeSolidImage(w, h, [20, 215, 35]);
+
+    // Mint camper body (x 22..72, y 26..70) + headlight flare halo (x 73..80, y 42..56)
+    // + under-tire shadow green (x 26..68, y 71..76)
+    for (let y = 26; y <= 70; y++) {
+      for (let x = 22; x <= 72; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = y < 44 ? 240 : 115;
+        rgba[p + 1] = y < 44 ? 232 : 200;
+        rgba[p + 2] = y < 44 ? 165 : 150;
+      }
+    }
+    for (let y = 42; y <= 56; y++) {
+      for (let x = 73; x <= 80; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 92;
+        rgba[p + 1] = 250;
+        rgba[p + 2] = 44;
+      }
+    }
+    for (let y = 71; y <= 76; y++) {
+      for (let x = 26; x <= 68; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 10;
+        rgba[p + 1] = 132;
+        rgba[p + 2] = 24;
+      }
+    }
+
+    expect(isConfirmedBackdropColor(92, 250, 44, 20, 215, 35, "green-screen", 68)).toBe(true);
+    expect(isConfirmedBackdropColor(10, 132, 24, 20, 215, 35, "green-screen", 68)).toBe(true);
+    expect(isConfirmedBackdropColor(115, 200, 150, 20, 215, 35, "green-screen", 68)).toBe(false);
+
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+    const ck = computeChromaKeyMask(rgba, w, h, analysis);
+    const aiMask = new Float32Array(w * h);
+    for (let y = 26; y <= 70; y++) {
+      for (let x = 22; x <= 72; x++) {
+        aiMask[y * w + x] = 0.94;
+      }
+    }
+    // Simulate leaky AI prediction spilling onto headlight flare and under-car shadow
+    for (let y = 42; y <= 56; y++) {
+      for (let x = 73; x <= 80; x++) {
+        aiMask[y * w + x] = 0.85;
+      }
+    }
+    for (let y = 71; y <= 76; y++) {
+      for (let x = 26; x <= 68; x++) {
+        aiMask[y * w + x] = 0.82;
+      }
+    }
+
+    const fused = fuseSegmentationWithChroma(aiMask, ck, analysis, rgba);
+    const peeled = peelExteriorScreenHalo(fused, rgba, w, h, [[20, 215, 35]], "green-screen");
+
+    // Headlight green flare & under-car shadow peeled completely while mint body stays intact
+    expect(peeled[49 * w + 76]).toBe(0);
+    expect(peeled[73 * w + 48]).toBe(0);
+    expect(peeled[55 * w + 48]).toBeGreaterThanOrEqual(0.93);
+    expect(peeled[34 * w + 48]).toBeGreaterThanOrEqual(0.93);
+  });
+
+  it("analyzing background brush removes overlapped green halo while protecting connected object surfaces", () => {
+    const w = 96;
+    const h = 96;
+    const rgba = makeSolidImage(w, h, [0, 0, 0]);
+    for (let i = 3; i < rgba.length; i += 4) rgba[i] = 0;
+
+    // Mint camper object on x 24..64, y 24..72 + stubborn unremoved green halo ring on x 65..74, y 34..62
+    for (let y = 24; y <= 72; y++) {
+      for (let x = 24; x <= 64; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 115;
+        rgba[p + 1] = 200;
+        rgba[p + 2] = 150;
+        rgba[p + 3] = 255;
+      }
+    }
+    for (let y = 34; y <= 62; y++) {
+      for (let x = 65; x <= 74; x++) {
+        const p = (y * w + x) * 4;
+        rgba[p] = 88;
+        rgba[p + 1] = 246;
+        rgba[p + 2] = 42;
+        rgba[p + 3] = 255;
+      }
+    }
+
+    // User loosely brushes across BOTH the green halo (x 65..74) AND overlaps onto the mint body (x 56..64)
+    const brushMask = new Uint8Array(w * h);
+    for (let y = 40; y <= 56; y++) {
+      for (let x = 56; x <= 74; x++) {
+        brushMask[y * w + x] = 255;
+      }
+    }
+
+    const result = refineCutoutWithBrushAndAutoScan(rgba, w, h, {
+      brushRemoveMask: brushMask,
+      analyzeBeforeRemove: true,
+      backdropHint: {
+        backdropType: "green-screen",
+        dominantBorderRgb: [20, 215, 35],
+      },
+    });
+
+    // Green halo removed cleanly; overlapped connected mint body was protected!
+    expect(result.alphaUint8[48 * w + 69]).toBe(0);
+    expect(result.alphaUint8[48 * w + 60]).toBe(255);
+    expect(result.protectedObjectPixels).toBeGreaterThan(100);
+    expect(result.brushedRemovedPixels).toBeGreaterThan(100);
   });
 });

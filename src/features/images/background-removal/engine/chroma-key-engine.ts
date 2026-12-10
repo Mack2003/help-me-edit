@@ -1,6 +1,7 @@
 import {
   computeAdaptiveBackdropExclusionMask,
   isConfirmedBackdropColor,
+  propagateConnectedObjectShape,
 } from "@/lib/background-removal/maskMath";
 import type { ImageAnalysisCharacteristics } from "../types/background-removal";
 
@@ -65,13 +66,14 @@ export function computeChromaKeyMask(
     let d = perceptualDistance(r, g, b, bgR, bgG, bgB);
     if (isGreenScreen || isBlueScreen) {
       if (!isConfirmedBackdropColor(r, g, b, bgR, bgG, bgB, analysis.backdropType)) {
-        // Protect bright white spill surfaces, teal details, and non-screen hues strictly
+        // Protect bright white spill surfaces, mint/pastel paints, teal details & non-screen hues strictly
         d = Math.max(d, baseHardBgDist + softTransitionWidth + 24);
       } else if (
-        (isGreenScreen && g > r * 1.18 && g > b * 1.18) ||
-        (isBlueScreen && b > r * 1.18 && b > g * 1.12)
+        d <= 96 &&
+        ((isGreenScreen && g > r * 1.24 && g > b * 1.24) ||
+          (isBlueScreen && b > r * 1.24 && b > g * 1.18))
       ) {
-        d *= 0.65;
+        d *= 0.72;
       }
     }
     distMap[i] = d;
@@ -210,9 +212,20 @@ export function fuseSegmentationWithChroma(
         // Revealed enclosed background pocket matching backdrop color -> clear cleanly to 0
         out[i] = ai < (isKeyedScreen ? 0.68 : 0.44) ? 0 : Math.max(0, ai * 0.2);
       } else if (!isBgColor && isKeyedScreen) {
-        // Non-background pixel on a green/blue screen (e.g. spill-tinted white top, teal door):
-        // never allow neural saliency under-confidence to erase the object!
-        out[i] = Math.max(ai, ck >= 0.99 ? 0.96 : ck * 0.94);
+        const hasScreenGlowDominance =
+          analysis.backdropType === "green-screen"
+            ? g > Math.max(r, b) * 1.18 && Math.min(r, b) <= g * 0.42
+            : b > Math.max(r, g) * 1.18 && Math.min(r, g) <= b * 0.42;
+        const dBg = perceptualDistance(r, g, b, bgR, bgG, bgB);
+        if (hasScreenGlowDominance && ai < 0.72) {
+          // Green/blue screen glow or shadow near object outline -> keep suppressed, never promote
+          out[i] = ai * (refineMode ? 0.25 : 0.35);
+        } else if (!hasScreenGlowDominance && (ai >= 0.25 || dBg >= 125)) {
+          // Non-screen object surface (e.g., white top, mint/teal body panel) -> protect intact
+          out[i] = Math.max(ai, ck >= 0.99 ? 0.96 : ck * 0.94);
+        } else {
+          out[i] = ai * (1 - weight) + ck * 0.2;
+        }
       } else if (!isBgColor && ck >= 0.99 && ai < 0.48) {
         const dBg = perceptualDistance(r, g, b, bgR, bgG, bgB);
         out[i] = dBg >= 85 ? Math.max(ai, 0.9) : ai;
@@ -220,10 +233,28 @@ export function fuseSegmentationWithChroma(
         out[i] = ai * (1 - weight) + ck * weight;
       }
     } else if (ck >= 0.99 && ai < 0.48) {
-      out[i] = isKeyedScreen ? 0.96 : ai * (1 - weight) + ck * weight;
+      out[i] = isKeyedScreen && ai >= 0.25 ? 0.96 : ai * (1 - weight) + ck * weight;
     } else {
       out[i] = ai * (1 - weight) + ck * weight;
     }
+  }
+
+  // Stage 1 shape-first object completion: bridge continuous low-gradient non-screen object
+  // regions from confident AI object seeds without promoting disconnected exterior halos
+  if (rgba && analysis.backdropType !== "none" && analysis.width > 0 && analysis.height > 0) {
+    const visitedExt = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if ((chromaMask[i] ?? 0) <= 0.12) visitedExt[i] = 1;
+    }
+    return propagateConnectedObjectShape(
+      out,
+      rgba,
+      analysis.width,
+      analysis.height,
+      analysis.backdropType,
+      [bgR, bgG, bgB],
+      visitedExt
+    );
   }
 
   return out;

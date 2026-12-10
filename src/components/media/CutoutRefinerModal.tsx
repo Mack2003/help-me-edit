@@ -6,11 +6,11 @@ import {
   Eraser,
   Eye,
   Hand,
-  Paintbrush,
   Redo2,
   RotateCcw,
   Sparkles,
   Undo2,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -18,7 +18,10 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
-import { refineCutoutWithBrushAndAutoScan } from "@/lib/background-removal/maskMath";
+import {
+  refineCutoutWithBrushAndAutoScan,
+  smartRestoreFromOriginalWithBrush,
+} from "@/lib/background-removal/maskMath";
 import {
   encodeImageDataToFormat,
   type EncodableImageFormat,
@@ -33,6 +36,8 @@ export interface CutoutRefinerModalProps {
   open: boolean;
   title: string;
   sourceBlob: Blob;
+  /** Unedited original image/frame blob enabling dynamic object-aware Smart Restore */
+  originalBlob?: Blob;
   backdropHint?: CutoutRefinerBackdropHint;
   outputFormat?: EncodableImageFormat;
   quality?: number;
@@ -42,7 +47,7 @@ export interface CutoutRefinerModalProps {
   onCancel: () => void;
 }
 
-type BrushTool = "remove" | "restore" | "pan";
+type BrushTool = "remove" | "erase" | "restore" | "pan";
 
 interface HistoryFrame {
   rgba: Uint8ClampedArray;
@@ -60,6 +65,59 @@ function computeBrushRadiusPx(brushSize: number, width: number, height: number):
   return Math.max(3, Math.round((brushSize * Math.max(width, height)) / 700));
 }
 
+async function decodeBlobToRgba(
+  blob: Blob,
+  targetDims?: { width: number; height: number }
+): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const w = targetDims?.width ?? Math.max(1, bitmap.width);
+      const h = targetDims?.height ?? Math.max(1, bitmap.height);
+      const off = document.createElement("canvas");
+      off.width = w;
+      off.height = h;
+      const ctx = off.getContext("2d");
+      let rgba: Uint8ClampedArray | null = null;
+      if (ctx) {
+        ctx.drawImage(bitmap, 0, 0, w, h);
+        rgba = ctx.getImageData(0, 0, w, h).data;
+      }
+      bitmap.close();
+      if (rgba) return { width: w, height: h, rgba };
+    } catch {
+      // Fall back to Image element below
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  try {
+    return await new Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null>(
+      (resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const w = targetDims?.width ?? Math.max(1, img.naturalWidth || 1);
+          const h = targetDims?.height ?? Math.max(1, img.naturalHeight || 1);
+          const off = document.createElement("canvas");
+          off.width = w;
+          off.height = h;
+          const ctx = off.getContext("2d");
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve({ width: w, height: h, rgba: ctx.getImageData(0, 0, w, h).data });
+        };
+        img.onerror = () => reject(new Error("Could not decode image blob for refining."));
+        img.src = url;
+      }
+    );
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 /**
  * Interactive brush + auto-scan cutout refinement dialog operating strictly on an
  * existing edited result:
@@ -73,6 +131,7 @@ export function CutoutRefinerModal({
   open,
   title,
   sourceBlob,
+  originalBlob,
   backdropHint,
   outputFormat = "png",
   quality = 92,
@@ -86,6 +145,7 @@ export function CutoutRefinerModal({
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const dimsRef = React.useRef<{ width: number; height: number }>({ width: 1, height: 1 });
   const initialRgbaRef = React.useRef<Uint8ClampedArray | null>(null);
+  const originalSourceRgbaRef = React.useRef<Uint8ClampedArray | null>(null);
   const workingRgbaRef = React.useRef<Uint8ClampedArray | null>(null);
   const strokeMaskRef = React.useRef<Uint8Array | null>(null);
   const historyRef = React.useRef<HistoryFrame[]>([]);
@@ -155,9 +215,9 @@ export function CutoutRefinerModal({
     const out = new Uint8ClampedArray(base);
     if (!(overrideShowOriginal ?? showOriginal) && stroke && isDrawingRef.current) {
       const len = width * height;
-      const overlayR = brushTool === "remove" ? 239 : 16;
-      const overlayG = brushTool === "remove" ? 68 : 185;
-      const overlayB = brushTool === "remove" ? 68 : 129;
+      const overlayR = brushTool === "restore" ? 16 : 239;
+      const overlayG = brushTool === "restore" ? 185 : brushTool === "remove" ? 115 : 68;
+      const overlayB = brushTool === "restore" ? 129 : brushTool === "remove" ? 22 : 68;
       for (let i = 0, p = 0; i < len; i++, p += 4) {
         const s = (stroke[i] ?? 0) / 255;
         if (s > 0.08) {
@@ -192,87 +252,50 @@ export function CutoutRefinerModal({
     [syncHistoryFlags]
   );
 
-  // Decode the edited result Blob cleanly whenever modal opens
+  // Decode the edited result Blob + optional original source Blob cleanly whenever modal opens
   React.useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    const url = URL.createObjectURL(sourceBlob);
 
     const load = async () => {
-      try {
-        let w = 1;
-        let h = 1;
-        let rgba: Uint8ClampedArray | null = null;
+      const decodedResult = await decodeBlobToRgba(sourceBlob);
+      if (cancelled || !decodedResult) return;
 
-        if (typeof createImageBitmap === "function") {
-          try {
-            const bitmap = await createImageBitmap(sourceBlob);
-            w = Math.max(1, bitmap.width);
-            h = Math.max(1, bitmap.height);
-            const off = document.createElement("canvas");
-            off.width = w;
-            off.height = h;
-            const ctx = off.getContext("2d");
-            if (ctx) {
-              ctx.drawImage(bitmap, 0, 0);
-              rgba = ctx.getImageData(0, 0, w, h).data;
-            }
-            bitmap.close();
-          } catch {
-            // Fall back to Image element below
-          }
-        }
+      const { width: w, height: h, rgba } = decodedResult;
+      const decodedOrig = originalBlob
+        ? await decodeBlobToRgba(originalBlob, { width: w, height: h }).catch(() => null)
+        : null;
+      if (cancelled) return;
 
-        if (!rgba) {
-          await new Promise<void>((resolve, reject) => {
-            const img = new Image();
-            img.onload = () => {
-              w = Math.max(1, img.naturalWidth || 1);
-              h = Math.max(1, img.naturalHeight || 1);
-              const off = document.createElement("canvas");
-              off.width = w;
-              off.height = h;
-              const ctx = off.getContext("2d");
-              if (ctx) {
-                ctx.drawImage(img, 0, 0);
-                rgba = ctx.getImageData(0, 0, w, h).data;
-              }
-              resolve();
-            };
-            img.onerror = () => reject(new Error("Could not decode output image for refining."));
-            img.src = url;
-          });
-        }
-
-        if (cancelled || !rgba) return;
-
-        dimsRef.current = { width: w, height: h };
-        setDims({ width: w, height: h });
-        initialRgbaRef.current = new Uint8ClampedArray(rgba);
-        workingRgbaRef.current = new Uint8ClampedArray(rgba);
-        strokeMaskRef.current = new Uint8Array(w * h);
-        historyRef.current = [{ rgba: new Uint8ClampedArray(rgba), pass: 1 }];
-        historyIdxRef.current = 0;
-        passRef.current = 1;
-        setShowOriginal(false);
-        setZoom(1);
-        setStatusMessage(
-          "Brush any area to remove — matching pockets and border fringes are auto-cleaned too."
-        );
-        syncHistoryFlags();
-        requestAnimationFrame(() => {
-          if (!cancelled) renderCanvas(false);
-        });
-      } finally {
-        URL.revokeObjectURL(url);
-      }
+      dimsRef.current = { width: w, height: h };
+      setDims({ width: w, height: h });
+      initialRgbaRef.current = new Uint8ClampedArray(rgba);
+      originalSourceRgbaRef.current = decodedOrig
+        ? new Uint8ClampedArray(decodedOrig.rgba)
+        : null;
+      workingRgbaRef.current = new Uint8ClampedArray(rgba);
+      strokeMaskRef.current = new Uint8Array(w * h);
+      historyRef.current = [{ rgba: new Uint8ClampedArray(rgba), pass: 1 }];
+      historyIdxRef.current = 0;
+      passRef.current = 1;
+      setShowOriginal(false);
+      setZoom(1);
+      setStatusMessage(
+        originalBlob
+          ? "Remove Brush erases pockets/fringes · Smart Restore dynamically recovers missing object parts & tiny details."
+          : "Brush any area to remove — matching pockets and border fringes are auto-cleaned too."
+      );
+      syncHistoryFlags();
+      requestAnimationFrame(() => {
+        if (!cancelled) renderCanvas(false);
+      });
     };
 
     void load();
     return () => {
       cancelled = true;
     };
-  }, [open, sourceBlob, renderCanvas, syncHistoryFlags]);
+  }, [open, sourceBlob, originalBlob, renderCanvas, syncHistoryFlags]);
 
   // Escape closes cleanly; Space temporarily activates Hand Pan tool while held
   React.useEffect(() => {
@@ -518,7 +541,7 @@ export function CutoutRefinerModal({
   };
 
   const runAutoRefinePass = React.useCallback(
-    (strokeMask?: Uint8Array) => {
+    (strokeMask?: Uint8Array, analyzeBeforeRemove = true) => {
       const working = workingRgbaRef.current;
       const { width, height } = dimsRef.current;
       if (!working || width <= 0 || height <= 0) return;
@@ -526,6 +549,7 @@ export function CutoutRefinerModal({
       const nextPass = passRef.current;
       const result = refineCutoutWithBrushAndAutoScan(working, width, height, {
         brushRemoveMask: strokeMask,
+        analyzeBeforeRemove,
         backdropHint,
         passLevel: nextPass,
       });
@@ -538,14 +562,21 @@ export function CutoutRefinerModal({
 
       const parts: string[] = [];
       if (result.brushedRemovedPixels > 0) {
-        parts.push(`${result.brushedRemovedPixels} brushed px removed`);
+        parts.push(
+          analyzeBeforeRemove
+            ? `${result.brushedRemovedPixels} analyzed bg px removed`
+            : `${result.brushedRemovedPixels} brushed px erased`
+        );
+      }
+      if (result.protectedObjectPixels > 0) {
+        parts.push(`${result.protectedObjectPixels} object px protected`);
       }
       if (result.autoRefinedPixels > 0) {
         parts.push(`${result.autoRefinedPixels} extra pocket/fringe px auto-refined`);
       }
       setStatusMessage(
         parts.length > 0
-          ? `Result updated: ${parts.join(" + ")}.`
+          ? `Result updated: ${parts.join(" · ")}.`
           : "No additional trapped pockets or fringes detected; edges clean."
       );
     },
@@ -748,33 +779,59 @@ export function CutoutRefinerModal({
     if (!stroke || !working || !initial) return;
 
     if (brushTool === "remove") {
-      runAutoRefinePass(stroke);
-    } else {
-      const n = width * height;
-      const restored = new Uint8ClampedArray(working);
-      let touched = 0;
-      for (let i = 0, p = 0; i < n; i++, p += 4) {
-        const s = (stroke[i] ?? 0) / 255;
-        if (s > 0.05) {
-          touched++;
-          restored[p] = Math.round((restored[p] ?? 0) * (1 - s) + (initial[p] ?? 0) * s);
-          restored[p + 1] = Math.round(
-            (restored[p + 1] ?? 0) * (1 - s) + (initial[p + 1] ?? 0) * s
-          );
-          restored[p + 2] = Math.round(
-            (restored[p + 2] ?? 0) * (1 - s) + (initial[p + 2] ?? 0) * s
-          );
-          restored[p + 3] = Math.round(
-            (restored[p + 3] ?? 0) * (1 - s) + (initial[p + 3] ?? 0) * s
-          );
+      runAutoRefinePass(stroke, true);
+    } else if (brushTool === "erase") {
+      runAutoRefinePass(stroke, false);
+    } else if (brushTool === "restore") {
+      const originalSource = originalSourceRgbaRef.current;
+      if (originalSource) {
+        const result = smartRestoreFromOriginalWithBrush(working, width, height, {
+          originalRgba: originalSource,
+          restoreBrushMask: stroke,
+          backdropHint,
+        });
+        workingRgbaRef.current = result.rgba;
+        pushSnapshot(result.rgba, passRef.current);
+        renderCanvas(false);
+        const recoveredParts: string[] = [];
+        if (result.brushedRestoredPixels > 0) {
+          recoveredParts.push(`${result.brushedRestoredPixels} brushed px restored`);
         }
+        if (result.smartExpandedPixels > 0) {
+          recoveredParts.push(`${result.smartExpandedPixels} adjacent detail px recovered`);
+        }
+        setStatusMessage(
+          recoveredParts.length > 0
+            ? `Smart Restore: ${recoveredParts.join(" + ")}.`
+            : "Selected pixels were already intact or belonged to exterior backdrop."
+        );
+      } else {
+        const n = width * height;
+        const restored = new Uint8ClampedArray(working);
+        let touched = 0;
+        for (let i = 0, p = 0; i < n; i++, p += 4) {
+          const s = (stroke[i] ?? 0) / 255;
+          if (s > 0.05) {
+            touched++;
+            restored[p] = Math.round((restored[p] ?? 0) * (1 - s) + (initial[p] ?? 0) * s);
+            restored[p + 1] = Math.round(
+              (restored[p + 1] ?? 0) * (1 - s) + (initial[p + 1] ?? 0) * s
+            );
+            restored[p + 2] = Math.round(
+              (restored[p + 2] ?? 0) * (1 - s) + (initial[p + 2] ?? 0) * s
+            );
+            restored[p + 3] = Math.round(
+              (restored[p + 3] ?? 0) * (1 - s) + (initial[p + 3] ?? 0) * s
+            );
+          }
+        }
+        workingRgbaRef.current = restored;
+        pushSnapshot(restored, passRef.current);
+        renderCanvas(false);
+        setStatusMessage(
+          touched > 0 ? `Restored ${touched} pixels from pre-refine output.` : statusMessage
+        );
       }
-      workingRgbaRef.current = restored;
-      pushSnapshot(restored, passRef.current);
-      renderCanvas(false);
-      setStatusMessage(
-        touched > 0 ? `Restored ${touched} pixels from pre-refine output.` : statusMessage
-      );
     }
 
     stroke.fill(0);
@@ -900,18 +957,30 @@ export function CutoutRefinerModal({
               size="sm"
               variant={brushTool === "remove" ? "default" : "outline"}
               onClick={() => setBrushTool("remove")}
+              title="Analyzes background vs connected object parts before removing so accidental overlaps never erase the object"
             >
               <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Remove Brush</span>
+              <span>Smart BG Brush</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={brushTool === "erase" ? "default" : "outline"}
+              onClick={() => setBrushTool("erase")}
+              title="Direct raw pixel eraser without object-surface protection"
+            >
+              <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Direct Erase</span>
             </Button>
             <Button
               type="button"
               size="sm"
               variant={brushTool === "restore" ? "default" : "outline"}
               onClick={() => setBrushTool("restore")}
+              title="Brush roughly over a missing object part to dynamically recover it and tiny missed adjacent details from the original image"
             >
-              <Paintbrush className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Restore</span>
+              <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Smart Restore</span>
             </Button>
             <Button
               type="button"
@@ -1062,9 +1131,11 @@ export function CutoutRefinerModal({
               <div
                 aria-hidden="true"
                 className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center rounded-full border-2 ${
-                  brushTool === "remove"
-                    ? "border-rose-400 bg-rose-500/20"
-                    : "border-emerald-400 bg-emerald-500/20"
+                  brushTool === "restore"
+                    ? "border-emerald-400 bg-emerald-500/20"
+                    : brushTool === "erase"
+                      ? "border-rose-400 bg-rose-500/20"
+                      : "border-amber-400 bg-amber-500/20"
                 }`}
                 style={{
                   left: `${cursorOverlay.xPx}px`,

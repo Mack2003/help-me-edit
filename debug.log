@@ -43,3 +43,26 @@
 [1210/131239.612:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1210/131249.672:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
 [1210/131309.703:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142217.826:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142222.885:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142232.909:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142252.923:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142336.426:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142341.485:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142351.529:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142411.580:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142947.420:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/142952.513:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/143002.574:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/143022.594:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/143329.905:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/143334.925:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/144633.499:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/144638.588:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/144648.697:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/144708.717:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/144820.152:WARNING:services\audio\sync_reader.cc:168] ASR: No room in socket buffer.: The pipe is being closed. (0xE8)
+[1210/145146.436:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/145151.459:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/145201.478:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.
+[1210/145221.489:WARNING:net\dns\dns_config_service_win.cc:607] Failed to read DnsConfig.

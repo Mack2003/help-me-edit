@@ -463,6 +463,7 @@ export function SpriteSheetStudio() {
             open
             title={refinerTarget.frame.name}
             sourceBlob={refinerTarget.blob}
+            originalBlob={refinerTarget.frame.sourceBlob ?? refinerTarget.frame.file}
             backdropHint={refinerTarget.frame.backdropHint}
             outputFormat="png"
             lossless

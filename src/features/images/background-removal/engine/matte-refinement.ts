@@ -8,6 +8,7 @@ import {
   isConfirmedBackdropColor,
   morphExtremaFloat,
   nearestPaletteRgb,
+  peelExteriorScreenHalo,
   redmeanDistance,
   removeSmallForegroundIslands,
 } from "../utils/mask-processing";
@@ -353,6 +354,19 @@ export function refineAlphaMatte(
         }
       );
 
+  // Strip exterior-connected screen glow/shadow collars right up to crisp object outlines
+  const haloPeeled = hasFineDetailSubject
+    ? holeCleaned
+    : peelExteriorScreenHalo(
+        holeCleaned,
+        originalRgba,
+        width,
+        height,
+        exteriorPalette,
+        backdropType ?? "solid",
+        { maxDepth: refineMode ? 24 : 18, refineMode }
+      );
+
   const luma = extractNormalizedLuma(originalRgba, width, height);
 
   const isSharp =
@@ -369,7 +383,7 @@ export function refineAlphaMatte(
   const eps = hasFineDetailSubject || profile !== "portrait-soft" || refineMode ? 0.0015 : 0.004;
 
   const refinedMask = applySelectiveBoundaryGuidedRefine(
-    holeCleaned,
+    haloPeeled,
     luma,
     originalRgba,
     exteriorPalette,

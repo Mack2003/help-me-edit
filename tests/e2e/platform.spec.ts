@@ -312,18 +312,32 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       name: /Refine cutout and remove unwanted areas/i,
     });
     await expect(refineDialog).toBeVisible();
-    await expect(refineDialog.getByRole("button", { name: /^Remove Brush$/i })).toBeVisible();
+    await expect(refineDialog.getByRole("button", { name: /^Smart BG Brush$/i })).toBeVisible();
+    await expect(refineDialog.getByRole("button", { name: /^Direct Erase$/i })).toBeVisible();
     await expect(refineDialog.getByRole("button", { name: /^Cancel$/i })).toBeVisible();
     await expect(refineDialog.getByRole("button", { name: /^Confirm$/i })).toBeVisible();
     await expect(refineDialog.getByRole("button", { name: /Close refine modal/i })).toBeVisible();
 
-    // Verify exact 1:1 cursor-to-brush coordinate alignment on the refiner canvas
+    // Verify Smart BG Brush analyzes before removing so brushing connected object body does NOT erase it
     const refinerCanvas = refineDialog.locator("canvas");
     const canvasBox = await refinerCanvas.boundingBox();
     expect(canvasBox).not.toBeNull();
     expect(Math.abs(canvasBox!.width / canvasBox!.height - 1)).toBeLessThan(0.03);
     const brushX = canvasBox!.x + (30 / 128) * canvasBox!.width;
     const brushY = canvasBox!.y + (60 / 128) * canvasBox!.height;
+    await page.mouse.move(brushX, brushY);
+    await page.mouse.down();
+    await page.mouse.move(brushX + 2, brushY + 2);
+    await page.mouse.up();
+    const smartProtectCheck = await refinerCanvas.evaluate((el) => {
+      const ctx = (el as HTMLCanvasElement).getContext("2d");
+      if (!ctx) return null;
+      return ctx.getImageData(30, 60, 1, 1).data[3]!;
+    });
+    expect(smartProtectCheck).toBeGreaterThanOrEqual(240);
+
+    // Verify Direct Erase exact 1:1 cursor-to-brush coordinate alignment on the refiner canvas
+    await refineDialog.getByRole("button", { name: /^Direct Erase$/i }).click();
     await page.mouse.move(brushX, brushY);
     await page.mouse.down();
     await page.mouse.move(brushX + 2, brushY + 2);
@@ -339,14 +353,37 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     expect(brushSyncCheck!.brushedAlpha).toBeLessThan(35);
     expect(brushSyncCheck!.untouchedAlpha).toBeGreaterThanOrEqual(240);
 
+    // Verify Smart Restore recovers erased object region dynamically while ignoring outer green
+    await refineDialog.getByRole("button", { name: /^Smart Restore$/i }).click();
+    const brushSlider = refineDialog.getByLabel(/Refine brush size/i);
+    await brushSlider.fill("14");
+    await brushSlider.dispatchEvent("change");
+    const restoreStartX = canvasBox!.x + (10 / 128) * canvasBox!.width;
+    const restoreStartY = canvasBox!.y + (60 / 128) * canvasBox!.height;
+    const restoreEndX = canvasBox!.x + (32 / 128) * canvasBox!.width;
+    await page.mouse.move(restoreStartX, restoreStartY);
+    await page.mouse.down();
+    await page.mouse.move(restoreEndX, restoreStartY, { steps: 10 });
+    await page.mouse.up();
+    const restoreCheck = await refinerCanvas.evaluate((el) => {
+      const ctx = (el as HTMLCanvasElement).getContext("2d");
+      if (!ctx) return null;
+      return {
+        greenOutsideAlpha: ctx.getImageData(10, 60, 1, 1).data[3]!,
+        restoredObjectAlpha: ctx.getImageData(30, 60, 1, 1).data[3]!,
+      };
+    });
+    expect(restoreCheck).not.toBeNull();
+    expect(restoreCheck!.greenOutsideAlpha).toBeLessThan(25);
+    expect(restoreCheck!.restoredObjectAlpha).toBeGreaterThanOrEqual(240);
+
     // Verify deep pixel zoom (up to 16x+) + Pan toggle + surgical 1px single-dot removal
     const zoomInBtn = refineDialog.getByRole("button", { name: /^Zoom in$/i });
-    for (let z = 0; z < 7; z += 1) {
+    for (let z = 0; z < 8; z += 1) {
       await zoomInBtn.click();
     }
-    await expect(refineDialog.getByText(/16x/i)).toBeVisible();
+    await expect(refineDialog.getByText(/^16x$/i)).toBeVisible();
     await expect(refineDialog.getByRole("button", { name: /^Pan$/i })).toBeVisible();
-    const brushSlider = refineDialog.getByLabel(/Refine brush size/i);
     await brushSlider.fill("1");
     await brushSlider.dispatchEvent("change");
     await expect(refineDialog.getByText("1px")).toBeVisible();

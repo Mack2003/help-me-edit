@@ -314,6 +314,7 @@ export function ImageStudio() {
             open
             title={refinerJob.result.outputName}
             sourceBlob={refinerJob.result.blob}
+            originalBlob={refinerJob.source.file}
             backdropHint={refinerJob.options.backdropHint}
             outputFormat={
               refinerJob.result.outputFormat === "webp" ||
