@@ -6,8 +6,11 @@ import {
   ChevronRight,
   Eye,
   Grid,
+  Loader2,
   Pause,
   Play,
+  RotateCcw,
+  Sparkles,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,8 +30,12 @@ export interface SpriteSheetCanvasStageProps {
   selectedFrameId: string | null;
   swapSourceIndex: number | null;
   activeAnimation?: SpriteAnimationRange | null;
+  refiningFrameId?: string | null;
+  isBusy?: boolean;
   onTileSwapAction: (index: number) => void;
   onSelectFrame: (id: string) => void;
+  onRefineFrame?: (id: string) => void;
+  onRetryFrame?: (id: string) => void;
 }
 
 export function SpriteSheetCanvasStage({
@@ -38,8 +45,12 @@ export function SpriteSheetCanvasStage({
   selectedFrameId,
   swapSourceIndex,
   activeAnimation = null,
+  refiningFrameId = null,
+  isBusy = false,
   onTileSwapAction,
   onSelectFrame,
+  onRefineFrame,
+  onRetryFrame,
 }: SpriteSheetCanvasStageProps) {
   const sheetCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const animCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
@@ -156,6 +167,9 @@ export function SpriteSheetCanvasStage({
 
   if (frames.length === 0) return null;
 
+  const selectedIndex = frames.findIndex((f) => f.id === selectedFrameId);
+  const selectedFrame = selectedIndex >= 0 ? frames[selectedIndex] : frames[0];
+
   const stageBgClass =
     backdrop === "dark"
       ? "bg-zinc-950"
@@ -258,7 +272,7 @@ export function SpriteSheetCanvasStage({
         </div>
 
         <div
-          className={`flex max-h-[440px] items-center justify-center overflow-auto rounded-xl border border-border p-4 ${stageBgClass}`}
+          className={`group relative flex max-h-[440px] items-center justify-center overflow-auto rounded-xl border border-border p-4 ${stageBgClass}`}
         >
           <canvas
             ref={sheetCanvasRef}
@@ -275,6 +289,48 @@ export function SpriteSheetCanvasStage({
             }}
             className="cursor-pointer rounded border border-white/10"
           />
+
+          {selectedFrame && (onRefineFrame || onRetryFrame) ? (
+            <div
+              role="group"
+              aria-label="Selected sprite tile overlay actions"
+              className="absolute right-3 bottom-3 z-10 flex w-28 flex-col gap-1.5 rounded-xl border border-white/20 bg-black/80 p-1.5 backdrop-blur-md shadow-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
+            >
+              <span className="text-center font-mono text-[10px] font-semibold text-white/85">
+                Tile #{Math.max(1, selectedIndex + 1)}
+              </span>
+              {onRefineFrame ? (
+                <button
+                  type="button"
+                  onClick={() => onRefineFrame(selectedFrame.id)}
+                  disabled={isBusy || Boolean(refiningFrameId)}
+                  aria-label={`Refine sprite tile ${Math.max(1, selectedIndex + 1)}`}
+                  title={`Open brush refiner from edited tile #${Math.max(1, selectedIndex + 1)}`}
+                  className="inline-flex h-7 w-full items-center justify-center gap-1 rounded-lg border border-teal-400/50 bg-teal-950/90 px-2 text-xs font-semibold text-teal-100 transition-colors hover:bg-primary hover:text-primary-foreground cursor-pointer disabled:opacity-60"
+                >
+                  {refiningFrameId === selectedFrame.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{refiningFrameId === selectedFrame.id ? "Refining..." : "Refine"}</span>
+                </button>
+              ) : null}
+              {onRetryFrame ? (
+                <button
+                  type="button"
+                  onClick={() => onRetryFrame(selectedFrame.id)}
+                  disabled={isBusy || Boolean(refiningFrameId)}
+                  aria-label={`Retry sprite tile ${Math.max(1, selectedIndex + 1)}`}
+                  title={`Recreate tile #${Math.max(1, selectedIndex + 1)} from original source`}
+                  className="inline-flex h-7 w-full items-center justify-center gap-1 rounded-lg border border-white/25 bg-black/75 px-2 text-xs font-semibold text-white transition-colors hover:bg-white/20 cursor-pointer disabled:opacity-60"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </section>
 

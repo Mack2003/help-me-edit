@@ -299,6 +299,72 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     expect(pixelCheck!.tealDoor[3]).toBeGreaterThanOrEqual(240);
     expect(pixelCheck!.grayBase[3]).toBeGreaterThanOrEqual(240);
 
+    // Hover/click the completed result card -> verify overlay Refine (brush modal on result) & Retry (from original)
+    const processedImgCard = page
+      .getByLabel("Processing queue")
+      .getByRole("button")
+      .filter({ hasText: "multi-tone-green-cutout.png" })
+      .last();
+    await processedImgCard.hover();
+    await processedImgCard.getByRole("button", { name: /Refine multi-tone-green-cutout\.png/i }).click();
+
+    const refineDialog = page.getByRole("dialog", {
+      name: /Refine cutout and remove unwanted areas/i,
+    });
+    await expect(refineDialog).toBeVisible();
+    await expect(refineDialog.getByRole("button", { name: /^Remove Brush$/i })).toBeVisible();
+    await expect(refineDialog.getByRole("button", { name: /^Cancel$/i })).toBeVisible();
+    await expect(refineDialog.getByRole("button", { name: /^Confirm$/i })).toBeVisible();
+    await expect(refineDialog.getByRole("button", { name: /Close refine modal/i })).toBeVisible();
+
+    // Verify exact 1:1 cursor-to-brush coordinate alignment on the refiner canvas
+    const refinerCanvas = refineDialog.locator("canvas");
+    const canvasBox = await refinerCanvas.boundingBox();
+    expect(canvasBox).not.toBeNull();
+    expect(Math.abs(canvasBox!.width / canvasBox!.height - 1)).toBeLessThan(0.03);
+    const brushX = canvasBox!.x + (30 / 128) * canvasBox!.width;
+    const brushY = canvasBox!.y + (60 / 128) * canvasBox!.height;
+    await page.mouse.move(brushX, brushY);
+    await page.mouse.down();
+    await page.mouse.move(brushX + 2, brushY + 2);
+    await page.mouse.up();
+    const brushSyncCheck = await refinerCanvas.evaluate((el) => {
+      const ctx = (el as HTMLCanvasElement).getContext("2d");
+      if (!ctx) return null;
+      const brushedAlpha = ctx.getImageData(30, 60, 1, 1).data[3]!;
+      const untouchedAlpha = ctx.getImageData(92, 60, 1, 1).data[3]!;
+      return { brushedAlpha, untouchedAlpha };
+    });
+    expect(brushSyncCheck).not.toBeNull();
+    expect(brushSyncCheck!.brushedAlpha).toBeLessThan(35);
+    expect(brushSyncCheck!.untouchedAlpha).toBeGreaterThanOrEqual(240);
+
+    // Verify deep pixel zoom (up to 16x+) + Pan toggle + surgical 1px single-dot removal
+    const zoomInBtn = refineDialog.getByRole("button", { name: /^Zoom in$/i });
+    for (let z = 0; z < 7; z += 1) {
+      await zoomInBtn.click();
+    }
+    await expect(refineDialog.getByText(/16x/i)).toBeVisible();
+    await expect(refineDialog.getByRole("button", { name: /^Pan$/i })).toBeVisible();
+    const brushSlider = refineDialog.getByLabel(/Refine brush size/i);
+    await brushSlider.fill("1");
+    await brushSlider.dispatchEvent("change");
+    await expect(refineDialog.getByText("1px")).toBeVisible();
+
+    await refineDialog.getByRole("button", { name: /^Auto-Refine Rest$/i }).click();
+    await refineDialog.getByRole("button", { name: /^Confirm$/i }).click();
+    await expect(refineDialog).toBeHidden();
+    await expect(
+      page.getByLabel("Processing queue").getByText("Refined").first()
+    ).toBeVisible();
+
+    // Retry recreates cleanly from the original image (clears the Refined pass badge)
+    await processedImgCard.hover();
+    await processedImgCard.getByRole("button", { name: /Retry multi-tone-green-cutout\.png/i }).click();
+    await expect(
+      page.getByLabel("Processing queue").getByText("multi-tone-green-cutout.png")
+    ).toBeVisible({ timeout: 90_000 });
+
     expect(errors).toEqual([]);
   });
 
@@ -919,6 +985,20 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
       .innerText();
     expect(firstTileText).toBe("blue.png");
 
+    // Verify hovering/clicking a manual/bulk sprite tile reveals stacked overlay Refine & Retry
+    await page.getByLabel("Sprite frames tray").getByText("blue.png").click();
+    await page.getByRole("button", { name: "Refine frame 1" }).click();
+    const spriteRefineDialog = page.getByRole("dialog", {
+      name: /Refine cutout and remove unwanted areas/i,
+    });
+    await expect(spriteRefineDialog).toBeVisible();
+    await spriteRefineDialog.getByRole("button", { name: /^Auto-Refine Rest$/i }).click();
+    await spriteRefineDialog.getByRole("button", { name: /^Confirm$/i }).click();
+    await expect(spriteRefineDialog).toBeHidden();
+    await expect(
+      page.getByLabel("Sprite frames tray").getByText("Refined").first()
+    ).toBeVisible({ timeout: 30_000 });
+
     // Configure exact custom grid + tile size + spacing + padding -> (2*2 + 3*64 + 2*4) x (2*2 + 64) = 204x68 px
     await page.locator("#sprite-layout-mode").selectOption("fixed-grid");
     await page.locator("#sprite-columns").fill("3");
@@ -1146,6 +1226,31 @@ test.describe("Help me EDIT — End-to-End Verification", () => {
     expect(frameNames.length).toBeGreaterThanOrEqual(2);
     expect(frameNames[0]).toMatch(/^sprite_frame_0001_/);
     expect(frameNames[1]).toMatch(/^sprite_frame_0002_/);
+
+    // Hover/click an Auto Sprite result frame card -> verify overlay Refine brush modal + Retry from original
+    const liveCard1 = page
+      .getByLabel("Live Auto Sprite Pipeline Progress")
+      .locator(".group")
+      .first();
+    await liveCard1.hover();
+    await liveCard1.getByRole("button", { name: "Refine auto frame 1", exact: true }).click();
+    const autoRefineDialog = page.getByRole("dialog", {
+      name: /Refine cutout and remove unwanted areas/i,
+    });
+    await expect(autoRefineDialog).toBeVisible();
+    await autoRefineDialog.getByRole("button", { name: /^Auto-Refine Rest$/i }).click();
+    await autoRefineDialog.getByRole("button", { name: /^Confirm$/i }).click();
+    await expect(autoRefineDialog).toBeHidden();
+    await expect(
+      page.getByLabel("Live Auto Sprite Pipeline Progress").getByText("Refined").first()
+    ).toBeVisible();
+
+    // Retry auto frame 1 recreates it cleanly from original crop
+    await liveCard1.hover();
+    await liveCard1.getByRole("button", { name: "Retry auto frame 1", exact: true }).click();
+    await expect(
+      page.getByLabel("Live Auto Sprite Pipeline Progress").getByText("Cutout Ready").first()
+    ).toBeVisible({ timeout: 90_000 });
 
     const autoSizeBanner = page.getByLabel("Downloadable sprite sheet file size");
     await expect(autoSizeBanner).toBeVisible();

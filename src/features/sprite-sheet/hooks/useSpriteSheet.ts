@@ -2,7 +2,11 @@
 
 import * as React from "react";
 import type { ValidationRejection } from "@/components/upload/ValidationErrorBanner";
+import type { BackdropHint } from "@/features/images/background-removal/types/background-removal";
+import { ImageProcessingEngine } from "@/features/images/services/imageEngine";
+import { DEFAULT_IMAGE_OPTIONS } from "@/features/images/types";
 import { createStreamingZip } from "@/lib/archive/zipExporter";
+import { probeCapabilities } from "@/lib/capabilities/probeCapabilities";
 import { validateMediaFile } from "@/lib/file-validation/magicBytes";
 import type { EncodedImageOutput } from "@/lib/media/imageEncoder";
 import {
@@ -21,9 +25,14 @@ import {
   type SpriteSheetConfig,
 } from "@/lib/media/spriteSheet";
 import { ObjectUrlRegistry } from "@/lib/utilities/urlRegistry";
+import type { ImageFormat } from "@/types/media";
 
 export interface SpriteFrameItem extends SpriteDrawableItem {
   file?: File;
+  sourceBlob?: Blob;
+  sourceFormat?: ImageFormat;
+  backdropHint?: BackdropHint;
+  refinePass?: number;
   objectUrl: string;
 }
 
@@ -132,9 +141,12 @@ export function useSpriteSheet() {
   });
   const [sheetName, setSheetName] = React.useState("sprite-sheet");
   const [serialSortNotice, setSerialSortNotice] = React.useState<string | null>(null);
+  const [refiningFrameId, setRefiningFrameId] = React.useState<string | null>(null);
 
   const registryRef = React.useRef<ObjectUrlRegistry | null>(null);
   const framesRef = React.useRef<SpriteFrameItem[]>([]);
+  const refineEngineRef = React.useRef<ImageProcessingEngine | null>(null);
+  const refiningRef = React.useRef<string | null>(null);
   const preparedExportRef = React.useRef<{
     sheetKey: string;
     encoded: EncodedImageOutput;
@@ -156,6 +168,8 @@ export function useSpriteSheet() {
   React.useEffect(() => {
     const registry = getRegistry();
     return () => {
+      refineEngineRef.current?.dispose();
+      refineEngineRef.current = null;
       registry.revokeAll();
     };
   }, [getRegistry]);
@@ -203,6 +217,8 @@ export function useSpriteSheet() {
             registry
           );
           item.file = file;
+          item.sourceBlob = file;
+          item.sourceFormat = validation.file.detectedFormat as ImageFormat;
           if (explicitGroup) {
             item.groupName = explicitGroup;
           }
@@ -296,17 +312,34 @@ export function useSpriteSheet() {
   );
 
   const upsertFrameBlob = React.useCallback(
-    async (entry: { name: string; blob: Blob; groupName?: string }) => {
+    async (entry: {
+      name: string;
+      blob: Blob;
+      groupName?: string;
+      sourceBlob?: Blob;
+      backdropHint?: BackdropHint;
+      refinePass?: number;
+    }) => {
       const registry = getRegistry();
       const item = await decodeBlobToSpriteItem(entry.blob, entry.name, registry);
       item.groupName =
         entry.groupName?.trim() || inferAnimationGroupName(entry.name);
+      item.sourceBlob = entry.sourceBlob ?? entry.blob;
+      item.sourceFormat = "png";
+      item.backdropHint = entry.backdropHint;
+      item.refinePass = entry.refinePass;
 
       const prev = framesRef.current;
       const existingIndex = prev.findIndex((f) => f.name === entry.name);
       let merged: SpriteFrameItem[];
       if (existingIndex >= 0) {
         const old = prev[existingIndex]!;
+        if (!entry.sourceBlob && old.sourceBlob) {
+          item.sourceBlob = old.sourceBlob;
+        }
+        if (!entry.backdropHint && old.backdropHint) {
+          item.backdropHint = old.backdropHint;
+        }
         registry.revoke(old.objectUrl);
         merged = [...prev];
         merged[existingIndex] = item;
@@ -323,6 +356,185 @@ export function useSpriteSheet() {
       setSelectedFrameId((cur) => cur ?? item.id);
     },
     [getRegistry]
+  );
+
+  const processSingleFrame = React.useCallback(
+    async (
+      frameId: string,
+      actionMode: "refine" | "retry"
+    ): Promise<{ id: string; name: string; blob: Blob; refinePass: number } | null> => {
+      if (refiningRef.current) return null;
+      const target = framesRef.current.find((f) => f.id === frameId);
+      if (!target) return null;
+
+      refiningRef.current = frameId;
+      setRefiningFrameId(frameId);
+      try {
+        const snapshotCurrentOutput = () =>
+          new Promise<Blob>((resolve, reject) => {
+            target.canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error("Could not snapshot sprite frame."))),
+              "image/png"
+            );
+          });
+
+        const originalBlob = target.sourceBlob ?? target.file;
+        const inputBlob =
+          actionMode === "refine"
+            ? await snapshotCurrentOutput()
+            : originalBlob ?? (await snapshotCurrentOutput());
+        const inputFormat: ImageFormat =
+          actionMode === "refine" || !originalBlob ? "png" : (target.sourceFormat ?? "png");
+
+        const nextPass = actionMode === "refine" ? (target.refinePass ?? 0) + 1 : 0;
+        const caps = await probeCapabilities();
+        if (!refineEngineRef.current) {
+          refineEngineRef.current = new ImageProcessingEngine(caps.hardwareConcurrency || 4);
+        }
+        const frameFile = new File([inputBlob], target.name, {
+          type: inputBlob.type || "image/png",
+        });
+
+        const result = await refineEngineRef.current.enqueueJob(
+          `sprite-${actionMode}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          {
+            file: frameFile,
+            sourceFormat: inputFormat,
+            sanitizedName: target.name,
+            preferWebGpu: caps.webGpu,
+            options: {
+              ...DEFAULT_IMAGE_OPTIONS,
+              mode: "remove-bg",
+              targetFormat: "png",
+              lossless: true,
+              resizeMode: "original",
+              backgroundFill: "transparent",
+              backdropHint: target.backdropHint,
+              refineMode: actionMode === "refine",
+              refinePass: nextPass,
+            },
+          }
+        );
+
+        const nextBackdropHint =
+          result.diagnostics?.dominantBorderRgb && result.diagnostics.backdropType
+            ? {
+                backdropType: result.diagnostics.backdropType as NonNullable<
+                  SpriteFrameItem["backdropHint"]
+                >["backdropType"],
+                dominantBorderRgb: result.diagnostics.dominantBorderRgb,
+              }
+            : target.backdropHint;
+
+        const outBlob = new Blob([result.buffer], { type: result.outputMime });
+        const registry = getRegistry();
+        const decoded = await decodeBlobToSpriteItem(outBlob, target.name, registry);
+
+        const updatedItem: SpriteFrameItem = {
+          ...decoded,
+          id: target.id,
+          groupName: target.groupName,
+          file: target.file,
+          sourceBlob: target.sourceBlob ?? target.file,
+          sourceFormat: target.sourceFormat,
+          backdropHint: nextBackdropHint,
+          refinePass: nextPass,
+        };
+
+        setFrames((prev) => {
+          const idx = prev.findIndex((f) => f.id === frameId);
+          if (idx < 0) {
+            registry.revoke(decoded.objectUrl);
+            return prev;
+          }
+          const old = prev[idx]!;
+          const oldStillUsed = prev.filter((f) => f.objectUrl === old.objectUrl).length > 1;
+          if (!oldStillUsed) {
+            registry.revoke(old.objectUrl);
+          }
+          const next = [...prev];
+          next[idx] = updatedItem;
+          framesRef.current = next;
+          return next;
+        });
+
+        return { id: target.id, name: target.name, blob: outBlob, refinePass: nextPass };
+      } finally {
+        refiningRef.current = null;
+        setRefiningFrameId(null);
+      }
+    },
+    [getRegistry]
+  );
+
+  const snapshotFrameOutput = React.useCallback(
+    async (frameId: string): Promise<{ frame: SpriteFrameItem; blob: Blob } | null> => {
+      const target = framesRef.current.find((f) => f.id === frameId);
+      if (!target) return null;
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        target.canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error("Could not snapshot sprite frame."))),
+          "image/png"
+        );
+      });
+      return { frame: target, blob };
+    },
+    []
+  );
+
+  const applyRefinedFrameBlob = React.useCallback(
+    async (
+      frameId: string,
+      refinedBlob: Blob
+    ): Promise<{ id: string; name: string; blob: Blob; refinePass: number } | null> => {
+      const target = framesRef.current.find((f) => f.id === frameId);
+      if (!target) return null;
+
+      const registry = getRegistry();
+      const decoded = await decodeBlobToSpriteItem(refinedBlob, target.name, registry);
+      const nextPass = (target.refinePass ?? 0) + 1;
+
+      const updatedItem: SpriteFrameItem = {
+        ...decoded,
+        id: target.id,
+        groupName: target.groupName,
+        file: target.file,
+        sourceBlob: target.sourceBlob ?? target.file,
+        sourceFormat: target.sourceFormat,
+        backdropHint: target.backdropHint,
+        refinePass: nextPass,
+      };
+
+      setFrames((prev) => {
+        const idx = prev.findIndex((f) => f.id === frameId);
+        if (idx < 0) {
+          registry.revoke(decoded.objectUrl);
+          return prev;
+        }
+        const old = prev[idx]!;
+        const oldStillUsed = prev.filter((f) => f.objectUrl === old.objectUrl).length > 1;
+        if (!oldStillUsed) {
+          registry.revoke(old.objectUrl);
+        }
+        const next = [...prev];
+        next[idx] = updatedItem;
+        framesRef.current = next;
+        return next;
+      });
+
+      return { id: target.id, name: target.name, blob: refinedBlob, refinePass: nextPass };
+    },
+    [getRegistry]
+  );
+
+  const refineFrame = React.useCallback(
+    (frameId: string) => processSingleFrame(frameId, "refine"),
+    [processSingleFrame]
+  );
+
+  const retryFrame = React.useCallback(
+    (frameId: string) => processSingleFrame(frameId, "retry"),
+    [processSingleFrame]
   );
 
   const markAutoSerialSorted = React.useCallback(
@@ -818,6 +1030,11 @@ export function useSpriteSheet() {
     addImageFiles,
     importBlobs,
     upsertFrameBlob,
+    snapshotFrameOutput,
+    applyRefinedFrameBlob,
+    refineFrame,
+    retryFrame,
+    refiningFrameId,
     markAutoSerialSorted,
     rejections,
     dismissRejection: (id: string) =>

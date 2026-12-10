@@ -1,9 +1,11 @@
 import type { MatteProfile, UniformBackdropType } from "../types/background-removal";
 import {
   cleanInteriorPocketsColorAware,
+  computeOpticalForegroundFraction,
   extractExteriorBgPalette,
   extractNormalizedLuma,
   guidedFilterMask,
+  isConfirmedBackdropColor,
   morphExtremaFloat,
   nearestPaletteRgb,
   redmeanDistance,
@@ -14,6 +16,12 @@ export interface RefinedMatteResult {
   mask: Float32Array;
   decontaminatedRgba: Uint8ClampedArray;
   componentCount: number;
+}
+
+export interface RefineAlphaMatteOptions {
+  refineMode?: boolean;
+  refinePass?: number;
+  overrideExteriorPalette?: ReadonlyArray<[number, number, number]>;
 }
 
 /**
@@ -67,19 +75,37 @@ function applySelectiveBoundaryGuidedRefine(
   radius: number,
   eps: number,
   sharpEdges: boolean,
-  fineDetailMode = false
+  fineDetailMode = false,
+  options: {
+    refineMode?: boolean;
+    backdropType?: UniformBackdropType;
+    isPortraitSoft?: boolean;
+    chokeEdges?: boolean;
+  } = {}
 ): Float32Array {
+  const refineMode = Boolean(options.refineMode);
+  const backdropType = options.backdropType ?? "solid";
+  const isKeyedScreen =
+    backdropType === "green-screen" || backdropType === "blue-screen";
+  const chokeEdges = Boolean(options.chokeEdges || sharpEdges || refineMode || isKeyedScreen);
+  const domBg = exteriorPalette[0] ?? [255, 255, 255];
+
   const definiteCore = morphExtremaFloat(
     mask,
     width,
     height,
-    fineDetailMode || sharpEdges ? 1 : 2,
+    fineDetailMode || sharpEdges || refineMode ? 1 : 2,
     "erode"
   );
   const guided = guidedFilterMask(mask, guideLuma, width, height, radius, eps);
   const n = mask.length;
   const out = new Float32Array(n);
   const solidCoreThreshold = fineDetailMode ? 0.74 : 0.88;
+  const upperFringeGate = refineMode
+    ? 0.78
+    : options.isPortraitSoft
+      ? 0.56
+      : 0.68;
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -98,28 +124,61 @@ function applySelectiveBoundaryGuidedRefine(
         continue;
       }
 
-      let val = fineDetailMode ? orig * 0.75 + g * 0.25 : orig * 0.25 + g * 0.75;
-      if (sharpEdges) {
-        val = val <= 0.14 ? 0 : val >= 0.84 ? 1 : (val - 0.14) / 0.7;
+      let val = fineDetailMode
+        ? orig * 0.75 + g * 0.25
+        : refineMode
+          ? orig * 0.45 + g * 0.55
+          : orig * 0.25 + g * 0.75;
+
+      if (chokeEdges) {
+        const lowCut = refineMode ? 0.18 : 0.14;
+        const highCut = refineMode ? 0.85 : 0.84;
+        val = val <= lowCut ? 0 : val >= highCut ? 1 : (val - lowCut) / (highCut - lowCut);
       } else if (val >= 0.88) {
         val = 1;
       }
 
-      // Suppress weak interior/edge background haze cleanly when pixel closely matches exterior backdrop
-      if (val > 0.02 && val < 0.34) {
+      // Color-aware optical boundary fringe cleanup across semi-transparent transition pixels
+      if (val > 0.01 && val < upperFringeGate && !fineDetailMode) {
         const p = i * 4;
         const r = rgba[p] ?? 0;
         const gr = rgba[p + 1] ?? 0;
         const b = rgba[p + 2] ?? 0;
-        const bgDist = nearestPaletteRgb(r, gr, b, exteriorPalette).dist;
-        const maxHazeBgDist = val < 0.25 ? 64 : 36;
-        if (bgDist <= maxHazeBgDist) {
-          const nearFg = findNearestForegroundRgb(rgba, mask, width, height, x, y, 4);
+
+        if (
+          isKeyedScreen &&
+          isConfirmedBackdropColor(r, gr, b, domBg[0], domBg[1], domBg[2], backdropType, 54) &&
+          val < (refineMode ? 0.74 : 0.62)
+        ) {
+          val = 0;
+        } else {
+          const bgMatch = nearestPaletteRgb(r, gr, b, exteriorPalette);
+          const bgDist = bgMatch.dist;
+          const nearFg = findNearestForegroundRgb(
+            rgba,
+            mask,
+            width,
+            height,
+            x,
+            y,
+            refineMode ? 5 : 4
+          );
           const fgDist = nearFg
             ? redmeanDistance(r, gr, b, nearFg[0], nearFg[1], nearFg[2])
             : Number.POSITIVE_INFINITY;
-          if (fgDist > Math.max(bgDist * 1.4, bgDist + 14)) {
+
+          const maxHazeBgDist = val < 0.28 ? (refineMode ? 76 : 66) : refineMode ? 56 : 44;
+          if (bgDist <= maxHazeBgDist && fgDist > Math.max(bgDist * 1.32, bgDist + 12)) {
             val = 0;
+          } else if (nearFg) {
+            const tOpt = computeOpticalForegroundFraction(r, gr, b, bgMatch.rgb, nearFg);
+            if (tOpt !== null) {
+              if (tOpt <= (refineMode ? 0.14 : 0.09) && bgDist < fgDist) {
+                val = 0;
+              } else if (val > tOpt + 0.12 && bgDist <= 88) {
+                val = val * 0.4 + tOpt * 0.6;
+              }
+            }
           }
         }
       }
@@ -166,28 +225,45 @@ function decontaminateEdgeColors(
 
       // On chroma screens, use luminance-preserving channel spill clamping so bright
       // white/cream pixels never turn dark charcoal from raw RGB subtraction.
-      if (isGreenScreen) {
-        const limit = Math.max(obsR, obsB) * 1.04 + (obsR + obsB) * 0.03;
-        if (obsG > limit) {
-          const w = Math.min(0.95, strength * (1.05 - a * 0.5));
-          const suppressedG = limit + (obsG - limit) * (1 - w);
-          const delta = obsG - suppressedG;
-          out[p] = Math.min(255, Math.round(obsR + delta * 0.14));
-          out[p + 1] = Math.max(0, Math.round(suppressedG));
-          out[p + 2] = Math.min(255, Math.round(obsB + delta * 0.1));
+      if (isGreenScreen || isBlueScreen) {
+        let nextR = obsR;
+        let nextG = obsG;
+        let nextB = obsB;
+        if (isGreenScreen) {
+          const limit = Math.max(obsR, obsB) * 1.03 + (obsR + obsB) * 0.02;
+          if (obsG > limit) {
+            const w = Math.min(0.98, strength * (1.12 - a * 0.45));
+            const suppressedG = limit + (obsG - limit) * (1 - w);
+            const delta = obsG - suppressedG;
+            nextR = Math.min(255, Math.round(obsR + delta * 0.14));
+            nextG = Math.max(0, Math.round(suppressedG));
+            nextB = Math.min(255, Math.round(obsB + delta * 0.1));
+          }
+        } else {
+          const limit = Math.max(obsR, obsG) * 1.03 + (obsR + obsG) * 0.02;
+          if (obsB > limit) {
+            const w = Math.min(0.98, strength * (1.12 - a * 0.45));
+            const suppressedB = limit + (obsB - limit) * (1 - w);
+            const delta = obsB - suppressedB;
+            nextR = Math.min(255, Math.round(obsR + delta * 0.12));
+            nextG = Math.min(255, Math.round(obsG + delta * 0.12));
+            nextB = Math.max(0, Math.round(suppressedB));
+          }
         }
-        continue;
-      }
-      if (isBlueScreen) {
-        const limit = Math.max(obsR, obsG) * 1.04 + (obsR + obsG) * 0.03;
-        if (obsB > limit) {
-          const w = Math.min(0.95, strength * (1.05 - a * 0.5));
-          const suppressedB = limit + (obsB - limit) * (1 - w);
-          const delta = obsB - suppressedB;
-          out[p] = Math.min(255, Math.round(obsR + delta * 0.12));
-          out[p + 1] = Math.min(255, Math.round(obsG + delta * 0.12));
-          out[p + 2] = Math.max(0, Math.round(suppressedB));
+        if (a < 0.65) {
+          const nearFg =
+            findNearestForegroundRgb(rgba, mask, width, height, x, y, 3) ??
+            findNearestForegroundRgb(rgba, mask, width, height, x, y, 5);
+          if (nearFg) {
+            const edgeBlend = Math.min(0.75, Math.max(0, (0.65 - a) * strength));
+            nextR = Math.round(nextR * (1 - edgeBlend) + nearFg[0] * edgeBlend);
+            nextG = Math.round(nextG * (1 - edgeBlend) + nearFg[1] * edgeBlend);
+            nextB = Math.round(nextB * (1 - edgeBlend) + nearFg[2] * edgeBlend);
+          }
         }
+        out[p] = nextR;
+        out[p + 1] = nextG;
+        out[p + 2] = nextB;
         continue;
       }
 
@@ -239,8 +315,11 @@ export function refineAlphaMatte(
   height: number,
   profile: MatteProfile,
   hasFineDetailSubject = false,
-  backdropType?: UniformBackdropType
+  backdropType?: UniformBackdropType,
+  refineOptions: RefineAlphaMatteOptions = {}
 ): RefinedMatteResult {
+  const refineMode = Boolean(refineOptions.refineMode);
+  const refinePass = Math.max(1, refineOptions.refinePass ?? 1);
   const { cleaned, componentCount } = removeSmallForegroundIslands(
     rawMask,
     width,
@@ -249,12 +328,10 @@ export function refineAlphaMatte(
     hasFineDetailSubject ? 2 : Math.max(24, Math.floor(width * height * 0.0008))
   );
 
-  const exteriorPalette = extractExteriorBgPalette(
-    originalRgba,
-    cleaned,
-    width,
-    height
-  );
+  const exteriorPalette =
+    refineOptions.overrideExteriorPalette && refineOptions.overrideExteriorPalette.length > 0
+      ? refineOptions.overrideExteriorPalette
+      : extractExteriorBgPalette(originalRgba, cleaned, width, height);
 
   const holeCleaned = hasFineDetailSubject
     ? cleaned
@@ -265,11 +342,14 @@ export function refineAlphaMatte(
         height,
         exteriorPalette,
         {
-          pocketThreshold: 0.62,
+          pocketThreshold: refineMode ? Math.min(0.86, 0.74 + (refinePass - 1) * 0.05) : 0.68,
           maxFillHolePixels:
             profile === "product-crisp"
               ? Math.max(64, Math.floor(width * height * 0.005))
               : Math.max(32, Math.floor(width * height * 0.0025)),
+          backdropType: backdropType ?? "solid",
+          dominantBgRgb: exteriorPalette[0],
+          aggressive: refineMode,
         }
       );
 
@@ -279,12 +359,14 @@ export function refineAlphaMatte(
     hasFineDetailSubject || profile === "illustration-sharp" || profile === "product-crisp";
   const radius = hasFineDetailSubject
     ? 1
-    : profile === "portrait-soft"
-      ? Math.max(4, Math.min(10, Math.round(Math.max(width, height) / 140)))
-      : profile === "illustration-sharp"
-        ? 2
-        : 4;
-  const eps = hasFineDetailSubject || profile !== "portrait-soft" ? 0.0015 : 0.004;
+    : refineMode
+      ? 2
+      : profile === "portrait-soft"
+        ? Math.max(4, Math.min(10, Math.round(Math.max(width, height) / 140)))
+        : profile === "illustration-sharp"
+          ? 2
+          : 4;
+  const eps = hasFineDetailSubject || profile !== "portrait-soft" || refineMode ? 0.0015 : 0.004;
 
   const refinedMask = applySelectiveBoundaryGuidedRefine(
     holeCleaned,
@@ -296,17 +378,30 @@ export function refineAlphaMatte(
     radius,
     eps,
     isSharp,
-    hasFineDetailSubject
+    hasFineDetailSubject,
+    {
+      refineMode,
+      backdropType,
+      isPortraitSoft: profile === "portrait-soft",
+      chokeEdges:
+        profile === "chroma-assisted" ||
+        profile === "product-crisp" ||
+        profile === "general-balanced" ||
+        refineMode,
+    }
   );
 
-  const decontamStrength =
+  const baseDecontam =
     profile === "portrait-soft"
       ? 0.65
       : profile === "chroma-assisted"
-        ? 0.72
+        ? 0.78
         : profile === "illustration-sharp"
-          ? 0.25
-          : 0.5;
+          ? 0.28
+          : 0.6;
+  const decontamStrength = refineMode
+    ? Math.min(0.96, baseDecontam + 0.2)
+    : baseDecontam;
 
   const decontaminatedRgba = decontaminateEdgeColors(
     originalRgba,

@@ -24,6 +24,8 @@ export interface ImageJobOptions {
   backgroundFill: BackgroundFillMode;
   backgroundColor: string; // hex e.g. #ffffff
   backdropHint?: BackdropHint;
+  refineMode?: boolean;
+  refinePass?: number;
 }
 
 export const DEFAULT_IMAGE_OPTIONS: ImageJobOptions = {
@@ -66,6 +68,7 @@ export interface ImageWorkerResult {
     matteProfile: string;
     category: string;
     backdropType: string;
+    dominantBorderRgb?: [number, number, number];
     retriedWithFallback: boolean;
     qualityScore: number;
     durationMs: number;

@@ -7,13 +7,13 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Loader2,
   RotateCcw,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import type { ImageStudioJob } from "@/features/images/hooks/useImageStudio";
 import {
   formatBytes,
@@ -25,7 +25,9 @@ import type { JobStatus, MediaJob } from "@/types/media";
 export interface ImageProcessingGalleryProps {
   jobs: ImageStudioJob[];
   selectedJobId: string | null;
+  refiningJobId?: string | null;
   onSelectJob: (id: string) => void;
+  onRefine?: (id: string) => void;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onRemove: (id: string) => void;
@@ -51,7 +53,9 @@ const STATUS_BADGE_MAP: Record<
 export function ImageProcessingGallery({
   jobs,
   selectedJobId,
+  refiningJobId = null,
   onSelectJob,
+  onRefine,
   onCancel,
   onRetry,
   onRemove,
@@ -59,6 +63,7 @@ export function ImageProcessingGallery({
 }: ImageProcessingGalleryProps) {
   const [processingOpen, setProcessingOpen] = React.useState(true);
   const [resultsOpen, setResultsOpen] = React.useState(true);
+  const [activeOverlayJobId, setActiveOverlayJobId] = React.useState<string | null>(null);
 
   if (jobs.length === 0) return null;
 
@@ -306,11 +311,18 @@ export function ImageProcessingGallery({
                       key={job.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => onSelectJob(job.id)}
+                      onClick={() => {
+                        onSelectJob(job.id);
+                        setActiveOverlayJobId((cur) => (cur === job.id ? null : job.id));
+                      }}
+                      onMouseLeave={() => {
+                        if (activeOverlayJobId === job.id) setActiveOverlayJobId(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           onSelectJob(job.id);
+                          setActiveOverlayJobId((cur) => (cur === job.id ? null : job.id));
                         }
                       }}
                       className={`bg-checkerboard group relative aspect-square overflow-hidden rounded-xl border transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${
@@ -326,26 +338,71 @@ export function ImageProcessingGallery({
                         className="h-full w-full object-contain"
                       />
 
-                      {/* Top format pill + Download shortcut */}
+                      {/* Top format pill + Refined status */}
+                      <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-start justify-between gap-1">
+                        <div className="flex items-center gap-1">
+                          <span className="rounded-md border border-white/25 bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-white backdrop-blur-xs">
+                            {res.outputFormat}
+                          </span>
+                          {(job.options.refinePass ?? 0) > 0 ? (
+                            <span className="rounded-md border border-teal-400/40 bg-teal-950/85 px-1.5 py-0.5 font-mono text-[9px] font-medium text-teal-200 backdrop-blur-xs">
+                              Refined
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {/* Clean centered hover overlay scrim with stacked actions one by one */}
                       <div
-                        className="absolute inset-x-2 top-2 flex items-start justify-between gap-1"
+                        className={`absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/65 p-3 pb-11 backdrop-blur-[2px] transition-opacity duration-150 ${
+                          refiningJobId === job.id || activeOverlayJobId === job.id
+                            ? "opacity-100 pointer-events-auto"
+                            : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+                        }`}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="rounded-md border border-white/25 bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-white backdrop-blur-xs">
-                          {res.outputFormat}
-                        </span>
-                        <Button
-                          size="sm"
-                          onClick={() => onDownload(job)}
-                          className="h-6 px-2 text-[10px] shadow-xs"
-                        >
-                          <Download className="h-3 w-3" aria-hidden="true" />
-                          Download
-                        </Button>
+                        <div className="flex w-28 max-w-full flex-col gap-1.5">
+                          {onRefine ? (
+                            <button
+                              type="button"
+                              onClick={() => onRefine(job.id)}
+                              disabled={refiningJobId === job.id}
+                              aria-label={`Refine ${res.outputName}`}
+                              title="Open brush refiner on this edited output"
+                              className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-teal-400/60 bg-teal-950/90 px-2.5 text-[11px] font-semibold text-teal-100 shadow-sm transition-colors hover:bg-primary hover:text-primary-foreground cursor-pointer disabled:opacity-60"
+                            >
+                              {refiningJobId === job.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>Refine</span>
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => onRetry(job.id)}
+                            disabled={refiningJobId === job.id}
+                            aria-label={`Retry ${res.outputName}`}
+                            title="Recreate background removal from original image"
+                            className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-white/25 bg-black/80 px-2.5 text-[11px] font-semibold text-white shadow-sm transition-colors hover:bg-white/20 cursor-pointer disabled:opacity-60"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            <span>Retry</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDownload(job)}
+                            className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 cursor-pointer"
+                          >
+                            <Download className="h-3 w-3" aria-hidden="true" />
+                            <span>Download</span>
+                          </button>
+                        </div>
                       </div>
 
                       {/* Bottom dark gradient overlay with output metadata */}
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2.5 pt-8 pb-2.5 text-white">
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2.5 pt-8 pb-2.5 text-white">
                         <p className="truncate text-xs font-medium leading-tight">
                           {res.outputName}
                         </p>

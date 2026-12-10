@@ -89,6 +89,7 @@ export interface AutoSpriteFrameEvent {
   progress: number;
   rawBlob: Blob;
   cutoutBlob?: Blob;
+  backdropHint?: BackdropHint;
 }
 
 export interface AutoSpritePipelineCallbacks {
@@ -98,6 +99,8 @@ export interface AutoSpritePipelineCallbacks {
     name: string;
     blob: Blob;
     groupName?: string;
+    sourceBlob?: Blob;
+    backdropHint?: BackdropHint;
   }) => Promise<void> | void;
 }
 
@@ -309,6 +312,8 @@ export async function runAutoSpritePipeline(
     name: string;
     blob: Blob;
     groupName?: string;
+    sourceBlob?: Blob;
+    backdropHint?: BackdropHint;
   }) => {
     if (!onSheetFrameSynced) return;
     syncChain = syncChain.then(async () => {
@@ -359,7 +364,12 @@ export async function runAutoSpritePipeline(
           progress: config.removeBackground ? 0 : 100,
           rawBlob: raw.blob,
         });
-        enqueueSheetSync({ name: uniformName, blob: raw.blob, groupName: clipGroupName });
+        enqueueSheetSync({
+          name: uniformName,
+          blob: raw.blob,
+          groupName: clipGroupName,
+          sourceBlob: raw.blob,
+        });
       },
       onProgress: (done, total, pct, msg) => {
         const mappedPct = config.removeBackground
@@ -433,6 +443,7 @@ export async function runAutoSpritePipeline(
       status: "removing-bg",
       progress: 5,
       rawBlob: entry.blob,
+      backdropHint: clipBackdropHint,
     });
 
     onProgress({
@@ -498,12 +509,15 @@ export async function runAutoSpritePipeline(
       progress: 100,
       rawBlob: entry.blob,
       cutoutBlob: transparentBlob,
+      backdropHint: clipBackdropHint,
     });
 
     await onSheetFrameSynced?.({
       name: entry.name,
       blob: transparentBlob,
       groupName: clipGroupName,
+      sourceBlob: entry.blob,
+      backdropHint: clipBackdropHint,
     });
   }
 

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { CheckCircle2, Film, Grid } from "lucide-react";
+import { CutoutRefinerModal } from "@/components/media/CutoutRefinerModal";
 import { VideoCropPreview } from "@/components/media/VideoCropPreview";
 import { CapabilityNotice } from "@/components/shared/CapabilityNotice";
 import { ToolErrorBoundary } from "@/components/shared/ToolErrorBoundary";
@@ -12,7 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { MediaDropzone } from "@/components/upload/MediaDropzone";
 import { ValidationErrorBanner } from "@/components/upload/ValidationErrorBanner";
 import { useAutoSpriteSheet } from "../hooks/useAutoSpriteSheet";
-import { useSpriteSheet } from "../hooks/useSpriteSheet";
+import { useSpriteSheet, type SpriteFrameItem } from "../hooks/useSpriteSheet";
 import { AutoSpriteLiveProgress } from "./AutoSpriteLiveProgress";
 import { AutoSpritePipelinePanel } from "./AutoSpritePipelinePanel";
 import { SpriteAnimationRangesPanel } from "./SpriteAnimationRangesPanel";
@@ -27,6 +28,10 @@ export function SpriteSheetStudio() {
   const [batchClipName, setBatchClipName] = React.useState("");
   const [appendNextBatch, setAppendNextBatch] = React.useState(true);
   const [activePreviewAnimId, setActivePreviewAnimId] = React.useState<string | null>(null);
+  const [refinerTarget, setRefinerTarget] = React.useState<{
+    frame: SpriteFrameItem;
+    blob: Blob;
+  } | null>(null);
 
   const {
     config,
@@ -58,6 +63,10 @@ export function SpriteSheetStudio() {
     addImageFiles,
     importBlobs,
     upsertFrameBlob,
+    snapshotFrameOutput,
+    applyRefinedFrameBlob,
+    retryFrame,
+    refiningFrameId,
     markAutoSerialSorted,
     rejections,
     dismissRejection,
@@ -85,6 +94,72 @@ export function SpriteSheetStudio() {
     onFinalizeSerial: markAutoSerialSorted,
     onFramesGenerated: handleAutoFramesReady,
   });
+
+  const openFrameRefinerModal = React.useCallback(
+    async (frameId: string) => {
+      if (auto.isRunning || refiningFrameId) return;
+      const snapshot = await snapshotFrameOutput(frameId);
+      if (snapshot) {
+        setSelectedFrameId(snapshot.frame.id);
+        auto.setSelectedLiveFrameName(snapshot.frame.name);
+        setRefinerTarget(snapshot);
+      }
+    },
+    [auto, refiningFrameId, setSelectedFrameId, snapshotFrameOutput]
+  );
+
+  const handleRetrySpriteFrame = React.useCallback(
+    async (frameId: string) => {
+      const retried = await retryFrame(frameId);
+      if (retried) {
+        auto.syncRefinedLiveFrame(retried.name, retried.blob, retried.refinePass);
+      }
+    },
+    [retryFrame, auto]
+  );
+
+  const selectedSpriteFrame = React.useMemo(
+    () => frames.find((f) => f.id === selectedFrameId) ?? null,
+    [frames, selectedFrameId]
+  );
+  const refiningSpriteFrameName = React.useMemo(
+    () => frames.find((f) => f.id === refiningFrameId)?.name ?? null,
+    [frames, refiningFrameId]
+  );
+  const effectiveSelectedLiveName =
+    auto.selectedLiveFrameName ?? selectedSpriteFrame?.name ?? null;
+
+  const handleSelectLiveFrame = React.useCallback(
+    (frameName: string) => {
+      auto.setSelectedLiveFrameName(frameName);
+      const match = frames.find((f) => f.name === frameName);
+      if (match) setSelectedFrameId(match.id);
+    },
+    [auto, frames, setSelectedFrameId]
+  );
+
+  const handleRefineLiveFrame = React.useCallback(
+    (frameName: string) => {
+      auto.setSelectedLiveFrameName(frameName);
+      const match = frames.find((f) => f.name === frameName);
+      if (match) {
+        void openFrameRefinerModal(match.id);
+      }
+    },
+    [auto, frames, openFrameRefinerModal]
+  );
+
+  const handleRetryLiveFrame = React.useCallback(
+    (frameName: string) => {
+      auto.setSelectedLiveFrameName(frameName);
+      const match = frames.find((f) => f.name === frameName);
+      if (match) {
+        setSelectedFrameId(match.id);
+        void handleRetrySpriteFrame(match.id);
+      }
+    },
+    [auto, frames, setSelectedFrameId, handleRetrySpriteFrame]
+  );
 
   React.useEffect(() => {
     setSizeCalculationSuspended(auto.isRunning);
@@ -214,6 +289,11 @@ export function SpriteSheetStudio() {
                   removeBackground={auto.config.removeBackground}
                   sheetFrameCount={frames.length}
                   isRunning={auto.isRunning}
+                  selectedFrameName={effectiveSelectedLiveName}
+                  refiningFrameName={refiningSpriteFrameName}
+                  onSelectFrame={handleSelectLiveFrame}
+                  onRefineFrame={handleRefineLiveFrame}
+                  onRetryFrame={handleRetryLiveFrame}
                   onCancel={auto.cancelPipeline}
                 />
               </>
@@ -270,7 +350,19 @@ export function SpriteSheetStudio() {
               selectedFrameId={selectedFrameId}
               swapSourceIndex={swapSourceIndex}
               serialSortNotice={serialSortNotice}
-              onSelectFrame={setSelectedFrameId}
+              refiningFrameId={refiningFrameId}
+              isBusy={auto.isRunning}
+              onSelectFrame={(id) => {
+                setSelectedFrameId(id);
+                const match = frames.find((f) => f.id === id);
+                if (match) auto.setSelectedLiveFrameName(match.name);
+              }}
+              onRefineFrame={(id) => {
+                void openFrameRefinerModal(id);
+              }}
+              onRetryFrame={(id) => {
+                void handleRetrySpriteFrame(id);
+              }}
               onTileSwapAction={handleTileSwapAction}
               onSwapFrames={swapFrames}
               onMoveFrame={moveFrame}
@@ -305,8 +397,20 @@ export function SpriteSheetStudio() {
               activeAnimation={
                 animations.find((a) => a.id === activePreviewAnimId) ?? null
               }
+              refiningFrameId={refiningFrameId}
+              isBusy={auto.isRunning}
               onTileSwapAction={handleTileSwapAction}
-              onSelectFrame={setSelectedFrameId}
+              onSelectFrame={(id) => {
+                setSelectedFrameId(id);
+                const match = frames.find((f) => f.id === id);
+                if (match) auto.setSelectedLiveFrameName(match.name);
+              }}
+              onRefineFrame={(id) => {
+                void openFrameRefinerModal(id);
+              }}
+              onRetryFrame={(id) => {
+                void handleRetrySpriteFrame(id);
+              }}
             />
           </div>
 
@@ -353,6 +457,30 @@ export function SpriteSheetStudio() {
             />
           </aside>
         </div>
+
+        {refinerTarget ? (
+          <CutoutRefinerModal
+            open
+            title={refinerTarget.frame.name}
+            sourceBlob={refinerTarget.blob}
+            backdropHint={refinerTarget.frame.backdropHint}
+            outputFormat="png"
+            lossless
+            onConfirm={async (refinedBlob) => {
+              const targetId = refinerTarget.frame.id;
+              const updated = await applyRefinedFrameBlob(targetId, refinedBlob);
+              if (updated) {
+                auto.syncRefinedLiveFrame(
+                  updated.name,
+                  updated.blob,
+                  updated.refinePass
+                );
+              }
+              setRefinerTarget(null);
+            }}
+            onCancel={() => setRefinerTarget(null)}
+          />
+        ) : null}
       </div>
     </ToolErrorBoundary>
   );

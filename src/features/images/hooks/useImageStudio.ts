@@ -41,6 +41,7 @@ export function useImageStudio() {
   const [selectedJobId, setSelectedJobId] = React.useState<string | null>(null);
   const [rejections, setRejections] = React.useState<ValidationRejection[]>([]);
   const [isExportingZip, setIsExportingZip] = React.useState(false);
+  const [refiningJobId, setRefiningJobId] = React.useState<string | null>(null);
 
   const urlRegistryRef = React.useRef<ObjectUrlRegistry | null>(null);
   const engineRef = React.useRef<ImageProcessingEngine | null>(null);
@@ -158,24 +159,35 @@ export function useImageStudio() {
   );
 
   const runJob = React.useCallback(
-    async (job: ImageStudioJob, runOptions: ImageJobOptions) => {
+    async (
+      job: ImageStudioJob,
+      runOptions: ImageJobOptions,
+      overrideSource?: { file: File; sourceFormat: ImageFormat }
+    ) => {
       const engine = getEngine();
       const registry = urlRegistryRef.current!;
+      const isIncrementalRefine = Boolean(overrideSource);
 
       setJobs((prev) =>
         prev.map((j) => {
           if (j.id !== job.id) return j;
-          if (j.outputUrl) registry.revoke(j.outputUrl);
+          if (!isIncrementalRefine && j.outputUrl) registry.revoke(j.outputUrl);
           return {
             ...j,
             options: runOptions,
             workloadTier: runOptions.mode === "remove-bg" ? "heavy" : "light",
-            status: runOptions.mode === "remove-bg" ? "loading-engine" : "processing",
-            progress: 2,
-            statusMessage:
-              runOptions.mode === "remove-bg" ? "Preparing AI model..." : "Queued in worker...",
-            outputUrl: undefined,
-            result: undefined,
+            status: isIncrementalRefine
+              ? j.status
+              : runOptions.mode === "remove-bg"
+                ? "loading-engine"
+                : "processing",
+            progress: isIncrementalRefine ? 15 : 2,
+            statusMessage: isIncrementalRefine
+              ? "Refining from output result..."
+              : runOptions.mode === "remove-bg"
+                ? "Preparing AI model..."
+                : "Queued in worker...",
+            ...(isIncrementalRefine ? {} : { outputUrl: undefined, result: undefined }),
             error: undefined,
             startedAt: Date.now(),
           };
@@ -186,8 +198,8 @@ export function useImageStudio() {
         const res = await engine.enqueueJob(
           job.id,
           {
-            file: job.source.file,
-            sourceFormat: job.source.detectedFormat as ImageFormat,
+            file: overrideSource?.file ?? job.source.file,
+            sourceFormat: overrideSource?.sourceFormat ?? (job.source.detectedFormat as ImageFormat),
             sanitizedName: job.source.sanitizedName,
             options: runOptions,
             preferWebGpu: preferWebGpuRef.current,
@@ -199,7 +211,11 @@ export function useImageStudio() {
                   j.id === job.id
                     ? {
                         ...j,
-                        status: stage === "loading-engine" ? "loading-engine" : "processing",
+                        status: isIncrementalRefine
+                          ? j.status
+                          : stage === "loading-engine"
+                            ? "loading-engine"
+                            : "processing",
                         stage,
                         statusMessage: message,
                       }
@@ -228,31 +244,45 @@ export function useImageStudio() {
             width: res.maskWidth,
             height: res.maskHeight,
           });
-        } else {
+        } else if (!isIncrementalRefine) {
           maskStoreRef.current.delete(job.id);
         }
 
+        const nextBackdropHint =
+          res.diagnostics?.dominantBorderRgb && res.diagnostics.backdropType
+            ? {
+                backdropType: res.diagnostics.backdropType as NonNullable<
+                  ImageJobOptions["backdropHint"]
+                >["backdropType"],
+                dominantBorderRgb: res.diagnostics.dominantBorderRgb,
+              }
+            : runOptions.backdropHint;
+
         setJobs((prev) =>
-          prev.map((j) =>
-            j.id === job.id
-              ? {
-                  ...j,
-                  status: "completed",
-                  progress: 100,
-                  statusMessage: "Completed",
-                  outputUrl,
-                  completedAt: Date.now(),
-                  result: {
-                    blob: outBlob,
-                    outputFormat: res.outputFormat,
-                    outputName: res.outputName,
-                    sizeBytes: outBlob.size,
-                    width: res.width,
-                    height: res.height,
-                  },
-                }
-              : j
-          )
+          prev.map((j) => {
+            if (j.id !== job.id) return j;
+            if (isIncrementalRefine && j.outputUrl) registry.revoke(j.outputUrl);
+            return {
+              ...j,
+              options: {
+                ...runOptions,
+                ...(nextBackdropHint ? { backdropHint: nextBackdropHint } : {}),
+              },
+              status: "completed",
+              progress: 100,
+              statusMessage: isIncrementalRefine ? "Refined" : "Completed",
+              outputUrl,
+              completedAt: Date.now(),
+              result: {
+                blob: outBlob,
+                outputFormat: res.outputFormat,
+                outputName: res.outputName,
+                sizeBytes: outBlob.size,
+                width: res.width,
+                height: res.height,
+              },
+            };
+          })
         );
         setSelectedJobId(job.id);
       } catch (err) {
@@ -311,9 +341,65 @@ export function useImageStudio() {
     async (id: string) => {
       const target = jobs.find((j) => j.id === id);
       if (!target) return;
-      await runJob(target, { ...options });
+      const baseOptions: ImageJobOptions =
+        target.status === "completed"
+          ? {
+              ...options,
+              ...target.options,
+              refineMode: false,
+              refinePass: 0,
+            }
+          : { ...options, refineMode: false, refinePass: 0 };
+      setRefiningJobId(id);
+      try {
+        await runJob(target, baseOptions);
+      } finally {
+        setRefiningJobId((cur) => (cur === id ? null : cur));
+      }
     },
     [jobs, options, runJob]
+  );
+
+  const applyRefinedResult = React.useCallback(
+    (jobId: string, refinedBlob: Blob, alphaMask: Uint8Array) => {
+      const registry = urlRegistryRef.current!;
+      const newUrl = registry.create(refinedBlob);
+
+      setJobs((prev) =>
+        prev.map((j) => {
+          if (j.id !== jobId || !j.result) return j;
+          if (j.outputUrl) registry.revoke(j.outputUrl);
+          if (j.result.width && j.result.height) {
+            maskStoreRef.current.set(jobId, {
+              mask: new Uint8Array(alphaMask),
+              width: j.result.width,
+              height: j.result.height,
+            });
+          }
+          return {
+            ...j,
+            options: {
+              ...j.options,
+              mode: "remove-bg",
+              refineMode: true,
+              refinePass: (j.options.refinePass ?? 0) + 1,
+            },
+            status: "completed",
+            progress: 100,
+            statusMessage: "Refined",
+            outputUrl: newUrl,
+            completedAt: Date.now(),
+            result: {
+              ...j.result,
+              blob: refinedBlob,
+              sizeBytes: refinedBlob.size,
+            },
+          };
+        })
+      );
+      setSelectedJobId(jobId);
+    },
+    []
   );
 
   const cancelJob = React.useCallback((id: string) => {
@@ -475,6 +561,8 @@ export function useImageStudio() {
     loadSample,
     processAllPending,
     retryJob,
+    applyRefinedResult,
+    refiningJobId,
     cancelJob,
     cancelAll,
     removeJob,

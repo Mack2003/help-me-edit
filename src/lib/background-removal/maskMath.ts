@@ -492,11 +492,18 @@ export function cleanInteriorPocketsColorAware(
   options: {
     pocketThreshold?: number;
     maxFillHolePixels?: number;
+    backdropType?: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none";
+    dominantBgRgb?: [number, number, number];
+    aggressive?: boolean;
   } = {}
 ): Float32Array {
-  const pocketThreshold = options.pocketThreshold ?? 0.62;
+  const aggressive = Boolean(options.aggressive);
+  const pocketThreshold = options.pocketThreshold ?? (aggressive ? 0.76 : 0.62);
   const maxFillHolePixels =
     options.maxFillHolePixels ?? Math.max(32, Math.floor(width * height * 0.003));
+  const backdropType = options.backdropType ?? "solid";
+  const domBg = options.dominantBgRgb ?? exteriorPalette[0] ?? [255, 255, 255];
+  const isKeyedScreen = backdropType === "green-screen" || backdropType === "blue-screen";
   const n = width * height;
 
   // Trace exterior background (pixels < 0.5 reachable from borders)
@@ -574,7 +581,7 @@ export function cleanInteriorPocketsColorAware(
         if (!outsideBg[nb] && !visited[nb] && m < pocketThreshold) {
           visited[nb] = 1;
           compPixels[cTail++] = nb;
-        } else if (m >= 0.72 && !ringVisited[nb]) {
+        } else if (m >= Math.max(0.72, pocketThreshold) && !ringVisited[nb]) {
           ringVisited[nb] = 1;
           ringIndices.push(nb);
           const np = nb * 4;
@@ -585,8 +592,6 @@ export function cleanInteriorPocketsColorAware(
         }
       }
     }
-
-    for (const rIdx of ringIndices) ringVisited[rIdx] = 0;
 
     const meanR = sumR / Math.max(1, cTail);
     const meanG = sumG / Math.max(1, cTail);
@@ -601,43 +606,76 @@ export function cleanInteriorPocketsColorAware(
         ? redmeanDistance(meanR, meanG, meanB, fgRingR, fgRingG, fgRingB)
         : Number.POSITIVE_INFINITY;
 
+    // Element-wise ring contrast avoids false similarity when ring has two opposite tones
+    let contrastingRingPixels = 0;
+    const minContrastBar = Math.max(bgMatch.dist * 1.32, bgMatch.dist + 14);
+    for (const rIdx of ringIndices) {
+      const rp = rIdx * 4;
+      const d = redmeanDistance(
+        meanR,
+        meanG,
+        meanB,
+        rgba[rp] ?? 0,
+        rgba[rp + 1] ?? 0,
+        rgba[rp + 2] ?? 0
+      );
+      if (d > minContrastBar) contrastingRingPixels++;
+      ringVisited[rIdx] = 0;
+    }
+    const ringContrastFraction = ringCount > 0 ? contrastingRingPixels / ringCount : 1;
+
     const meanMask = sumMask / Math.max(1, cTail);
-    const maxBgDistAllowed = meanMask < 0.38 ? 82 : 48;
+    const maxBgDistAllowed =
+      meanMask < 0.38 ? (aggressive ? 96 : 82) : aggressive ? 66 : 52;
+    const confirmedScreenMean =
+      isKeyedScreen &&
+      isConfirmedBackdropColor(
+        meanR,
+        meanG,
+        meanB,
+        domBg[0],
+        domBg[1],
+        domBg[2],
+        backdropType,
+        64
+      );
+    const ringHasContrast =
+      ringCount === 0 ||
+      distToFgRing > Math.max(bgMatch.dist * 1.36, bgMatch.dist + 14) ||
+      ringContrastFraction >= 0.55;
+
     const isConfirmedBgPocket =
-      bgMatch.dist <= maxBgDistAllowed &&
-      (ringCount === 0 ||
-        distToFgRing > Math.max(bgMatch.dist * 1.42, bgMatch.dist + 16));
+      (bgMatch.dist <= maxBgDistAllowed && ringHasContrast) ||
+      (confirmedScreenMean && meanMask < pocketThreshold && ringContrastFraction >= 0.45);
 
     if (isConfirmedBgPocket) {
       for (let k = 0; k < cTail; k++) {
         const pxIdx = compPixels[k]!;
         const pp = pxIdx * 4;
-        const pxBg = nearestPaletteRgb(
-          rgba[pp] ?? 0,
-          rgba[pp + 1] ?? 0,
-          rgba[pp + 2] ?? 0,
-          exteriorPalette
-        ).dist;
+        const pr = rgba[pp] ?? 0;
+        const pg = rgba[pp + 1] ?? 0;
+        const pb = rgba[pp + 2] ?? 0;
+        const pxBg = nearestPaletteRgb(pr, pg, pb, exteriorPalette).dist;
         const pxFg =
           ringCount > 0
-            ? redmeanDistance(
-                rgba[pp] ?? 0,
-                rgba[pp + 1] ?? 0,
-                rgba[pp + 2] ?? 0,
-                fgRingR,
-                fgRingG,
-                fgRingB
-              )
+            ? redmeanDistance(pr, pg, pb, fgRingR, fgRingG, fgRingB)
             : Number.POSITIVE_INFINITY;
+        const pxConfirmedScreen =
+          isKeyedScreen &&
+          isConfirmedBackdropColor(pr, pg, pb, domBg[0], domBg[1], domBg[2], backdropType, 64);
 
-        if (pxBg <= maxBgDistAllowed + 8 && pxBg < pxFg * 0.85) {
+        if (
+          pxConfirmedScreen ||
+          (pxBg <= maxBgDistAllowed + 14 && (pxBg < pxFg * 0.92 || ringContrastFraction >= 0.55))
+        ) {
           out[pxIdx] = 0;
         }
       }
     } else if (
       cTail <= maxFillHolePixels &&
       ringCount > 0 &&
-      distToFgRing <= bgMatch.dist * 1.1
+      distToFgRing <= bgMatch.dist * 1.1 &&
+      !confirmedScreenMean
     ) {
       // Genuine foreground-matching pinhole -> restore alpha safely without filling real background gaps
       for (let k = 0; k < cTail; k++) {
@@ -1222,4 +1260,564 @@ export function isConfirmedBackdropColor(
   }
 
   return redmeanDistance(r, g, b, bgR, bgG, bgB) <= toleranceDist;
+}
+
+/**
+ * Projects an observed boundary color onto the linear blend segment `bg -> fg`,
+ * returning the optical foreground contribution in `[0..1]` (or `null` when
+ * local foreground and background colors are too similar to distinguish optically).
+ */
+export function computeOpticalForegroundFraction(
+  r: number,
+  g: number,
+  b: number,
+  bgRgb: Readonly<[number, number, number]>,
+  fgRgb: Readonly<[number, number, number]>
+): number | null {
+  const dR = fgRgb[0] - bgRgb[0];
+  const dG = fgRgb[1] - bgRgb[1];
+  const dB = fgRgb[2] - bgRgb[2];
+  const lenSq = dR * dR + dG * dG + dB * dB;
+  if (lenSq < 120) return null;
+
+  const proj =
+    ((r - bgRgb[0]) * dR + (g - bgRgb[1]) * dG + (b - bgRgb[2]) * dB) / lenSq;
+  return proj < 0 ? 0 : proj > 1 ? 1 : proj;
+}
+
+export interface PreCutoutAlphaAnalysis {
+  hasPreExistingCutout: boolean;
+  borderTransparentRatio: number;
+  fringePalette: Array<[number, number, number]>;
+  inferredBackdropType: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none";
+}
+
+/**
+ * Detects whether an input image already carries a transparent cutout alpha channel
+ * and extracts the dominant leftover backdrop fringe palette from semi-transparent edge
+ * or pocket pixels.
+ */
+export function analyzePreCutoutAlpha(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number
+): PreCutoutAlphaAnalysis {
+  const n = width * height;
+  if (n === 0) {
+    return {
+      hasPreExistingCutout: false,
+      borderTransparentRatio: 0,
+      fringePalette: [],
+      inferredBackdropType: "none",
+    };
+  }
+
+  const marginX = Math.max(1, Math.floor(width * 0.06));
+  const marginY = Math.max(1, Math.floor(height * 0.06));
+  const stepX = Math.max(1, Math.floor(width / 96));
+  const stepY = Math.max(1, Math.floor(height / 96));
+
+  let borderTotal = 0;
+  let borderTransparent = 0;
+  const buckets = new Map<
+    number,
+    { count: number; sumR: number; sumG: number; sumB: number }
+  >();
+
+  for (let y = 0; y < height; y += stepY) {
+    const isRowMargin = y < marginY || y >= height - marginY;
+    for (let x = 0; x < width; x += stepX) {
+      const idx = y * width + x;
+      const p = idx * 4;
+      const a = rgba[p + 3] ?? 255;
+
+      if (isRowMargin || x < marginX || x >= width - marginX) {
+        borderTotal++;
+        if (a <= 25) borderTransparent++;
+      }
+
+      if (a >= 10 && a <= 232) {
+        const r = rgba[p] ?? 0;
+        const g = rgba[p + 1] ?? 0;
+        const b = rgba[p + 2] ?? 0;
+        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        const entry = buckets.get(key);
+        if (entry) {
+          entry.count++;
+          entry.sumR += r;
+          entry.sumG += g;
+          entry.sumB += b;
+        } else {
+          buckets.set(key, { count: 1, sumR: r, sumG: g, sumB: b });
+        }
+      }
+    }
+  }
+
+  const borderTransparentRatio = borderTotal > 0 ? borderTransparent / borderTotal : 0;
+  const hasPreExistingCutout = borderTransparentRatio >= 0.35;
+
+  const fringePalette = Array.from(buckets.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6)
+    .map(
+      (c): [number, number, number] => [
+        Math.round(c.sumR / c.count),
+        Math.round(c.sumG / c.count),
+        Math.round(c.sumB / c.count),
+      ]
+    );
+
+  let inferredBackdropType: PreCutoutAlphaAnalysis["inferredBackdropType"] = "none";
+  if (fringePalette.length > 0) {
+    const [r, g, b] = fringePalette[0]!;
+    const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const span = Math.max(r, g, b) - Math.min(r, g, b);
+    if (g > 75 && g > r * 1.18 && g > b * 1.18) inferredBackdropType = "green-screen";
+    else if (b > 75 && b > r * 1.18 && b > g * 1.14) inferredBackdropType = "blue-screen";
+    else if (luma >= 0.88 && span <= 28) inferredBackdropType = "white";
+    else if (luma <= 0.14 && span <= 28) inferredBackdropType = "black";
+    else inferredBackdropType = "solid";
+  }
+
+  return {
+    hasPreExistingCutout,
+    borderTransparentRatio,
+    fringePalette,
+    inferredBackdropType,
+  };
+}
+
+/**
+ * Refines an existing cutout alpha mask (`alpha/255`) by scrubbing semi-transparent
+ * border fringes and stripping enclosed interior background pockets (including pure
+ * chroma pockets or flat enclosed zones matching the inferred edge fringe palette).
+ */
+export function buildRefinedMaskFromExistingCutout(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  analysis: PreCutoutAlphaAnalysis,
+  passLevel = 1
+): Float32Array {
+  const n = width * height;
+  const mask = new Float32Array(n);
+  const { fringePalette, inferredBackdropType } = analysis;
+  const isScreen =
+    inferredBackdropType === "green-screen" || inferredBackdropType === "blue-screen";
+  const domBg = fringePalette[0] ?? [0, 0, 0];
+
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    let a = (rgba[p + 3] ?? 255) / 255;
+    if (a <= 0.04) {
+      mask[i] = 0;
+      continue;
+    }
+
+    const r = rgba[p] ?? 0;
+    const g = rgba[p + 1] ?? 0;
+    const b = rgba[p + 2] ?? 0;
+
+    // Knock down semi-transparent fringe pixels carrying confirmed backdrop color
+    if (a < 0.82 && fringePalette.length > 0) {
+      const bgDist = nearestPaletteRgb(r, g, b, fringePalette).dist;
+      const isScreenPx =
+        isScreen &&
+        isConfirmedBackdropColor(
+          r,
+          g,
+          b,
+          domBg[0],
+          domBg[1],
+          domBg[2],
+          inferredBackdropType,
+          56
+        );
+      if (isScreenPx && a < 0.72) {
+        a = 0;
+      } else if (bgDist <= 46 + passLevel * 8 && a < 0.65) {
+        a = 0;
+      }
+    }
+
+    // Expose interior enclosed candidate pockets for color-aware verification:
+    // - Always expose confirmed screen pockets (green/blue)
+    // - Also expose enclosed opaque chromatic pixels matching a non-neutral exterior backdrop
+    //   palette (leaving pure white/black interior highlights safe unless already semi-transparent)
+    if (a >= 0.75) {
+      if (
+        isScreen &&
+        isConfirmedBackdropColor(r, g, b, domBg[0], domBg[1], domBg[2], inferredBackdropType, 48)
+      ) {
+        a = 0.25;
+      } else if (
+        !isScreen &&
+        fringePalette.length > 0 &&
+        Math.max(domBg[0], domBg[1], domBg[2]) - Math.min(domBg[0], domBg[1], domBg[2]) > 28 &&
+        nearestPaletteRgb(r, g, b, fringePalette).dist <= 32
+      ) {
+        a = 0.35;
+      }
+    }
+
+    mask[i] = a;
+  }
+
+  return mask;
+}
+
+export interface BrushAutoRefineOptions {
+  /** Per-pixel strength [0..255] painted by user to remove; optional on auto-only refine */
+  brushRemoveMask?: Uint8Array;
+  /** Optional RGB backup of pre-edit pixels for restoring accidentally brushed spots */
+  originalRgba?: Uint8ClampedArray;
+  /** Optional known backdrop color hint from initial segmentation */
+  backdropHint?: {
+    backdropType: "green-screen" | "blue-screen" | "white" | "black" | "solid" | "none";
+    dominantBorderRgb?: [number, number, number];
+  };
+  passLevel?: number;
+}
+
+export interface BrushAutoRefineResult {
+  rgba: Uint8ClampedArray;
+  alphaUint8: Uint8Array;
+  brushedRemovedPixels: number;
+  autoRefinedPixels: number;
+}
+
+/**
+ * Interactive + automatic post-cutout refinement operating strictly on an edited output:
+ * 1) Removes user-brushed regions (`brushRemoveMask > 0`) and samples their colors.
+ * 2) Learns backdrop/fringe colors from both brushed pixels and any existing semi-transparent rim.
+ * 3) Auto-scans the entire image to remove other matching trapped interior background pockets
+ *    and remaining semi-transparent colored border halos without harming solid foreground objects.
+ */
+export function refineCutoutWithBrushAndAutoScan(
+  currentRgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options: BrushAutoRefineOptions = {}
+): BrushAutoRefineResult {
+  const n = width * height;
+  if (n === 0) {
+    return {
+      rgba: new Uint8ClampedArray(0),
+      alphaUint8: new Uint8Array(0),
+      brushedRemovedPixels: 0,
+      autoRefinedPixels: 0,
+    };
+  }
+
+  const brushMask = options.brushRemoveMask;
+  const passLevel = Math.max(1, options.passLevel ?? 1);
+  const preCutout = analyzePreCutoutAlpha(currentRgba, width, height);
+
+  // Sample dominant RGB clusters inside the area brushed by the user so matching
+  // trapped pockets or halos elsewhere in the image are automatically discovered & removed
+  const brushBuckets = new Map<
+    number,
+    { count: number; sumR: number; sumG: number; sumB: number }
+  >();
+  let brushedRemovedPixels = 0;
+
+  if (brushMask) {
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const bm = brushMask[i] ?? 0;
+      const a = currentRgba[p + 3] ?? 0;
+      if (bm >= 96 && a >= 12) {
+        brushedRemovedPixels++;
+        const r = currentRgba[p] ?? 0;
+        const g = currentRgba[p + 1] ?? 0;
+        const b = currentRgba[p + 2] ?? 0;
+        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        const entry = brushBuckets.get(key);
+        if (entry) {
+          entry.count++;
+          entry.sumR += r;
+          entry.sumG += g;
+          entry.sumB += b;
+        } else {
+          brushBuckets.set(key, { count: 1, sumR: r, sumG: g, sumB: b });
+        }
+      }
+    }
+  }
+
+  const brushPalette: Array<[number, number, number]> = Array.from(brushBuckets.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 4)
+    .map(
+      (c): [number, number, number] => [
+        Math.round(c.sumR / c.count),
+        Math.round(c.sumG / c.count),
+        Math.round(c.sumB / c.count),
+      ]
+    );
+
+  // Merge user-brushed colors, known backdrop hint, and existing semi-transparent rim colors
+  const combinedPalette: Array<[number, number, number]> = [
+    ...brushPalette,
+    ...(options.backdropHint?.dominantBorderRgb ? [options.backdropHint.dominantBorderRgb] : []),
+    ...preCutout.fringePalette,
+  ];
+
+  // Fallback exterior perimeter palette if image was opaque (never cut yet)
+  const effectivePalette =
+    combinedPalette.length > 0
+      ? combinedPalette
+      : extractPerimeterBgPalette(currentRgba, width, height, 4);
+
+  let effectiveBackdrop =
+    options.backdropHint && options.backdropHint.backdropType !== "none"
+      ? options.backdropHint.backdropType
+      : preCutout.inferredBackdropType;
+  if (effectiveBackdrop === "none" && brushPalette.length > 0) {
+    const [r, g, b] = brushPalette[0]!;
+    if (g > 75 && g > r * 1.18 && g > b * 1.18) effectiveBackdrop = "green-screen";
+    else if (b > 75 && b > r * 1.18 && b > g * 1.14) effectiveBackdrop = "blue-screen";
+    else effectiveBackdrop = "solid";
+  }
+
+  const workingMask = new Float32Array(n);
+  const initialAlpha = new Float32Array(n);
+  const domBg = effectivePalette[0] ?? [0, 0, 0];
+  const isScreen =
+    effectiveBackdrop === "green-screen" || effectiveBackdrop === "blue-screen";
+
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const baseA = (currentRgba[p + 3] ?? 255) / 255;
+    initialAlpha[i] = baseA;
+
+    const bm = brushMask ? (brushMask[i] ?? 0) / 255 : 0;
+    if (bm >= 0.5) {
+      workingMask[i] = 0;
+      continue;
+    }
+
+    let nextA = bm > 0 ? Math.max(0, baseA * (1 - bm)) : baseA;
+    if (nextA <= 0.04) {
+      workingMask[i] = 0;
+      continue;
+    }
+
+    const r = currentRgba[p] ?? 0;
+    const g = currentRgba[p + 1] ?? 0;
+    const b = currentRgba[p + 2] ?? 0;
+
+    // 1. Auto-clean semi-transparent border fringes matching effective backdrop / brushed color
+    if (nextA < 0.85 && effectivePalette.length > 0) {
+      const bgDist = nearestPaletteRgb(r, g, b, effectivePalette).dist;
+      const isConfirmedScreenPx =
+        isScreen &&
+        isConfirmedBackdropColor(r, g, b, domBg[0], domBg[1], domBg[2], effectiveBackdrop, 56);
+      if (isConfirmedScreenPx && nextA < 0.78) {
+        nextA = 0;
+      } else if (bgDist <= 48 + passLevel * 8 && nextA < 0.7) {
+        nextA = 0;
+      }
+    }
+
+    // 2. Expose candidate trapped pockets matching user-brushed colors or confirmed screen hue
+    // so cleanInteriorPocketsColorAware validates contrast against surrounding object ring
+    if (nextA >= 0.75) {
+      if (
+        isScreen &&
+        isConfirmedBackdropColor(r, g, b, domBg[0], domBg[1], domBg[2], effectiveBackdrop, 52)
+      ) {
+        nextA = 0.25;
+      } else if (
+        brushPalette.length > 0 &&
+        nearestPaletteRgb(r, g, b, brushPalette).dist <= 40 + passLevel * 6
+      ) {
+        nextA = 0.28;
+      }
+    }
+
+    workingMask[i] = nextA;
+  }
+
+  // Also scrub any semi-transparent pixels touching transparent exterior that lean strongly
+  // toward backdrop/brushed palette instead of nearby opaque foreground
+  const borderScrubbed = new Float32Array(workingMask);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const a = workingMask[idx] ?? 0;
+      if (a <= 0.04 || a >= 0.8) continue;
+
+      let touchesExterior = false;
+      for (let dy = -2; dy <= 2 && !touchesExterior; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= height) {
+          touchesExterior = true;
+          break;
+        }
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= width || (workingMask[ny * width + nx] ?? 0) <= 0.06) {
+            touchesExterior = true;
+            break;
+          }
+        }
+      }
+      if (!touchesExterior) continue;
+
+      const p = idx * 4;
+      const r = currentRgba[p] ?? 0;
+      const g = currentRgba[p + 1] ?? 0;
+      const b = currentRgba[p + 2] ?? 0;
+
+      // Locate nearest opaque foreground neighbor to compare optical similarity
+      let fgR = r;
+      let fgG = g;
+      let fgB = b;
+      let fgW = 0;
+      for (let dy = -4; dy <= 4; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= height) continue;
+        for (let dx = -4; dx <= 4; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= width) continue;
+          const nIdx = ny * width + nx;
+          const na = workingMask[nIdx] ?? 0;
+          if (na >= 0.9) {
+            const np = nIdx * 4;
+            fgR = (fgW === 0 ? 0 : fgR) + (currentRgba[np] ?? 0);
+            fgG = (fgW === 0 ? 0 : fgG) + (currentRgba[np + 1] ?? 0);
+            fgB = (fgW === 0 ? 0 : fgB) + (currentRgba[np + 2] ?? 0);
+            fgW++;
+          }
+        }
+      }
+      const bgDist = nearestPaletteRgb(r, g, b, effectivePalette).dist;
+      const fgDist =
+        fgW > 0
+          ? redmeanDistance(r, g, b, fgR / fgW, fgG / fgW, fgB / fgW)
+          : Number.POSITIVE_INFINITY;
+
+      if (bgDist <= 68 && fgDist > Math.max(bgDist * 1.24, bgDist + 10)) {
+        borderScrubbed[idx] = 0;
+      } else if (fgW > 0) {
+        const bgRgb = nearestPaletteRgb(r, g, b, effectivePalette).rgb;
+        const tOpt = computeOpticalForegroundFraction(r, g, b, bgRgb, [
+          fgR / fgW,
+          fgG / fgW,
+          fgB / fgW,
+        ]);
+        if (tOpt !== null && tOpt <= 0.16 && a < 0.72) {
+          borderScrubbed[idx] = 0;
+        }
+      }
+    }
+  }
+
+  // Scan enclosed pockets across the full image using exterior + brush palettes
+  const pocketCleaned = cleanInteriorPocketsColorAware(
+    borderScrubbed,
+    currentRgba,
+    width,
+    height,
+    effectivePalette,
+    {
+      pocketThreshold: Math.min(0.92, 0.78 + (passLevel - 1) * 0.05),
+      maxFillHolePixels: Math.max(16, Math.floor(n * 0.0012)),
+      backdropType: effectiveBackdrop,
+      dominantBgRgb: domBg,
+      aggressive: true,
+    }
+  );
+
+  // Compose refined output RGBA with luminance-safe edge spill decontamination
+  const outRgba = new Uint8ClampedArray(n * 4);
+  const alphaUint8 = new Uint8Array(n);
+  let autoRefinedPixels = 0;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const p = idx * 4;
+      const nextA = Math.max(0, Math.min(1, pocketCleaned[idx] ?? 0));
+      const aByte = Math.round(nextA * 255);
+      alphaUint8[idx] = aByte;
+
+      const hadBrush = (brushMask?.[idx] ?? 0) >= 96;
+      if (!hadBrush && Math.abs((initialAlpha[idx] ?? 0) - nextA) >= 0.08) {
+        autoRefinedPixels++;
+      }
+
+      if (aByte === 0) {
+        outRgba[p] = 0;
+        outRgba[p + 1] = 0;
+        outRgba[p + 2] = 0;
+        outRgba[p + 3] = 0;
+        continue;
+      }
+
+      let r = currentRgba[p] ?? 0;
+      let g = currentRgba[p + 1] ?? 0;
+      let b = currentRgba[p + 2] ?? 0;
+
+      // Edge-only spill suppression on remaining anti-aliased boundary pixels
+      if (nextA < 0.9) {
+        if (effectiveBackdrop === "green-screen") {
+          const limit = Math.max(r, b) * 1.03 + (r + b) * 0.02;
+          if (g > limit) {
+            const delta = g - limit;
+            r = Math.min(255, Math.round(r + delta * 0.14));
+            g = Math.max(0, Math.round(limit));
+            b = Math.min(255, Math.round(b + delta * 0.1));
+          }
+        } else if (effectiveBackdrop === "blue-screen") {
+          const limit = Math.max(r, g) * 1.03 + (r + g) * 0.02;
+          if (b > limit) {
+            const delta = b - limit;
+            r = Math.min(255, Math.round(r + delta * 0.12));
+            g = Math.min(255, Math.round(g + delta * 0.12));
+            b = Math.max(0, Math.round(limit));
+          }
+        } else if (nextA < 0.72) {
+          // Mild foreground pull on non-screen boundary pixels to purge tinted fringes
+          let sumR = 0;
+          let sumG = 0;
+          let sumB = 0;
+          let cnt = 0;
+          for (let dy = -2; dy <= 2; dy++) {
+            const ny = y + dy;
+            if (ny < 0 || ny >= height) continue;
+            for (let dx = -2; dx <= 2; dx++) {
+              const nx = x + dx;
+              if (nx < 0 || nx >= width) continue;
+              const ni = ny * width + nx;
+              if ((pocketCleaned[ni] ?? 0) >= 0.9) {
+                const np = ni * 4;
+                sumR += currentRgba[np] ?? 0;
+                sumG += currentRgba[np + 1] ?? 0;
+                sumB += currentRgba[np + 2] ?? 0;
+                cnt++;
+              }
+            }
+          }
+          if (cnt > 0) {
+            const pull = Math.min(0.65, (0.72 - nextA) * 0.9);
+            r = Math.round(r * (1 - pull) + (sumR / cnt) * pull);
+            g = Math.round(g * (1 - pull) + (sumG / cnt) * pull);
+            b = Math.round(b * (1 - pull) + (sumB / cnt) * pull);
+          }
+        }
+      }
+
+      outRgba[p] = r;
+      outRgba[p + 1] = g;
+      outRgba[p + 2] = b;
+      outRgba[p + 3] = aByte;
+    }
+  }
+
+  return {
+    rgba: outRgba,
+    alphaUint8,
+    brushedRemovedPixels,
+    autoRefinedPixels,
+  };
 }

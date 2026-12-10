@@ -1,13 +1,18 @@
 export {
+  analyzePreCutoutAlpha,
   boxBlurFloat,
+  buildRefinedMaskFromExistingCutout,
   cleanInteriorPocketsColorAware,
+  computeOpticalForegroundFraction,
   extractExteriorBgPalette,
   extractNormalizedLuma,
   fillSmallInteriorHoles,
   guidedFilterMask,
+  isConfirmedBackdropColor,
   labelForegroundComponents,
   morphExtremaFloat,
   nearestPaletteRgb,
   redmeanDistance,
+  refineCutoutWithBrushAndAutoScan,
   removeSmallForegroundIslands,
 } from "@/lib/background-removal/maskMath";

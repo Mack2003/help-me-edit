@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { executeBackgroundRemovalPipeline } from "./engine/background-removal-manager";
 import {
   computeChromaKeyMask,
   fuseSegmentationWithChroma,
@@ -15,7 +16,10 @@ import {
   unpadAndResizeMask,
 } from "./utils/image-preprocessing";
 import {
+  analyzePreCutoutAlpha,
+  buildRefinedMaskFromExistingCutout,
   fillSmallInteriorHoles,
+  refineCutoutWithBrushAndAutoScan,
   removeSmallForegroundIslands,
 } from "./utils/mask-processing";
 
@@ -480,5 +484,172 @@ describe("quality assessor anomaly detection", () => {
 
     // White top retains bright white luminance (no dark charcoal unmix smudge!)
     expect(comp.rgba[(50 * w + 25) * 4]).toBeGreaterThanOrEqual(220);
+  });
+
+  it("eliminates semi-transparent backdrop-colored borders and multi-tone surrounded trapped pockets", () => {
+    const w = 96;
+    const h = 96;
+    const bg: [number, number, number] = [28, 198, 62];
+    const lightWall: [number, number, number] = [238, 232, 214];
+    const darkRoof: [number, number, number] = [68, 44, 48];
+    const rgba = makeSolidImage(w, h, bg);
+
+    // Multi-tone house ring (dark top, light bottom) enclosing a trapped green window at 38..58
+    for (let y = 18; y < 78; y++) {
+      for (let x = 18; x < 78; x++) {
+        const inWindow = x >= 38 && x < 58 && y >= 38 && y < 58;
+        const c = inWindow ? bg : y < 48 ? darkRoof : lightWall;
+        const p = (y * w + x) * 4;
+        rgba[p] = c[0];
+        rgba[p + 1] = c[1];
+        rgba[p + 2] = c[2];
+        rgba[p + 3] = 255;
+      }
+    }
+
+    // Blurred neural mask leaving semi-transparent outer halo (0.45 at x=16, 2px outside)
+    // AND high trapped-pocket leakage (0.72 inside enclosed window!)
+    const blurryAi = new Float32Array(w * h);
+    for (let y = 15; y < 81; y++) {
+      for (let x = 15; x < 81; x++) {
+        const inObject = x >= 18 && x < 78 && y >= 18 && y < 78;
+        const inWindow = x >= 38 && x < 58 && y >= 38 && y < 58;
+        blurryAi[y * w + x] = inWindow ? 0.72 : inObject ? 0.95 : 0.45;
+      }
+    }
+
+    const analysis = analyseImageCharacteristics(rgba, w, h);
+    const chroma = computeChromaKeyMask(rgba, w, h, analysis);
+    const fused = fuseSegmentationWithChroma(blurryAi, chroma, analysis, rgba, {
+      refineMode: true,
+      refinePass: 1,
+    });
+    const refined = refineAlphaMatte(
+      fused,
+      rgba,
+      w,
+      h,
+      "product-crisp",
+      false,
+      analysis.backdropType,
+      { refineMode: true, refinePass: 1 }
+    );
+    const comp = compositeRgbaWithMask(refined.decontaminatedRgba, refined.mask, w, h);
+
+    // Outer 2px border halo pixel (x=16, y=48) is scrubbed cleanly to 0 (no semi-transparent green border!)
+    expect(comp.rgba[(48 * w + 16) * 4 + 3]).toBe(0);
+    // Trapped interior window center (x=48, y=48) is scrubbed cleanly to 0
+    expect(comp.rgba[(48 * w + 48) * 4 + 3]).toBe(0);
+    // Multi-tone house roof and light wall remain 100% opaque
+    expect(comp.rgba[(26 * w + 48) * 4 + 3]).toBe(255);
+    expect(comp.rgba[(68 * w + 48) * 4 + 3]).toBe(255);
+  });
+
+  it("refines pre-cutout transparent PNGs to strip leftover semi-transparent borders and trapped green gaps", async () => {
+    const w = 80;
+    const h = 80;
+    const rgba = new Uint8ClampedArray(w * h * 4); // transparent 0 exterior
+    for (let y = 16; y < 64; y++) {
+      for (let x = 16; x < 64; x++) {
+        const isBorderHalo = x < 18 || x >= 62 || y < 18 || y >= 62;
+        const isTrappedPocket = x >= 34 && x < 46 && y >= 34 && y < 46;
+        const p = (y * w + x) * 4;
+        if (isBorderHalo) {
+          rgba[p] = 24;
+          rgba[p + 1] = 205;
+          rgba[p + 2] = 52;
+          rgba[p + 3] = 110; // semi-transparent green border left over from prior cutout
+        } else if (isTrappedPocket) {
+          rgba[p] = 22;
+          rgba[p + 1] = 202;
+          rgba[p + 2] = 48;
+          rgba[p + 3] = 240; // trapped green interior gap
+        } else {
+          rgba[p] = 45;
+          rgba[p + 1] = 65;
+          rgba[p + 2] = 135;
+          rgba[p + 3] = 255;
+        }
+      }
+    }
+
+    const pre = analyzePreCutoutAlpha(rgba, w, h);
+    expect(pre.hasPreExistingCutout).toBe(true);
+    expect(pre.inferredBackdropType).toBe("green-screen");
+
+    const seed = buildRefinedMaskFromExistingCutout(rgba, w, h, pre, 1);
+    expect(seed[17 * w + 40]).toBe(0);
+
+    const output = await executeBackgroundRemovalPipeline({
+      rgba,
+      width: w,
+      height: h,
+      refineMode: true,
+      refinePass: 1,
+      device: {
+        webGpu: false,
+        deviceMemoryGb: 4,
+        hardwareConcurrency: 4,
+        crossOriginIsolated: false,
+      },
+    });
+
+    // Semi-transparent border halo & trapped green gap -> 0; solid navy body -> 255
+    expect(output.alphaUint8[17 * w + 40]).toBe(0);
+    expect(output.alphaUint8[40 * w + 40]).toBe(0);
+    expect(output.alphaUint8[24 * w + 24]).toBe(255);
+  });
+
+  it("removes brushed areas and auto-scans other matching trapped pockets & border fringes from edited output", () => {
+    const w = 96;
+    const h = 96;
+    const rgba = new Uint8ClampedArray(w * h * 4); // transparent exterior
+    const pocketGreen: [number, number, number] = [24, 206, 52];
+
+    for (let y = 14; y < 82; y++) {
+      for (let x = 14; x < 82; x++) {
+        const isHaloBorder = x < 16 || x >= 80 || y < 16 || y >= 80;
+        const inPocketA = x >= 26 && x < 38 && y >= 40 && y < 52;
+        const inPocketB = x >= 58 && x < 70 && y >= 40 && y < 52;
+        const p = (y * w + x) * 4;
+        if (isHaloBorder) {
+          rgba[p] = pocketGreen[0];
+          rgba[p + 1] = pocketGreen[1];
+          rgba[p + 2] = pocketGreen[2];
+          rgba[p + 3] = 115; // leftover semi-transparent green border
+        } else if (inPocketA || inPocketB) {
+          rgba[p] = pocketGreen[0];
+          rgba[p + 1] = pocketGreen[1];
+          rgba[p + 2] = pocketGreen[2];
+          rgba[p + 3] = 248; // two trapped pockets inside sprite
+        } else {
+          rgba[p] = y < 46 ? 240 : 60;
+          rgba[p + 1] = y < 46 ? 242 : 70;
+          rgba[p + 2] = y < 46 ? 245 : 85;
+          rgba[p + 3] = 255;
+        }
+      }
+    }
+
+    // User brushes ONLY over pocket A (26..38), leaving pocket B & border halo unbrushed
+    const brushRemoveMask = new Uint8Array(w * h);
+    for (let y = 40; y < 52; y++) {
+      for (let x = 26; x < 38; x++) {
+        brushRemoveMask[y * w + x] = 255;
+      }
+    }
+
+    const result = refineCutoutWithBrushAndAutoScan(rgba, w, h, {
+      brushRemoveMask,
+      passLevel: 1,
+    });
+
+    // Brushed pocket A -> removed; unbrushed matching pocket B -> auto-removed; border halo -> removed; object intact!
+    expect(result.brushedRemovedPixels).toBeGreaterThan(100);
+    expect(result.alphaUint8[46 * w + 32]).toBe(0);
+    expect(result.alphaUint8[46 * w + 64]).toBe(0);
+    expect(result.alphaUint8[15 * w + 48]).toBe(0);
+    expect(result.alphaUint8[24 * w + 48]).toBe(255);
+    expect(result.alphaUint8[68 * w + 48]).toBe(255);
   });
 });

@@ -165,12 +165,32 @@ export function MaskEditor({
 
   const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (!canvas) return null;
+    if (!canvas || maskWidth <= 0 || maskHeight <= 0) return null;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const imgAspect = maskWidth / maskHeight;
+    const rectAspect = rect.width / rect.height;
+    let contentWidth = rect.width;
+    let contentHeight = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (Math.abs(imgAspect - rectAspect) > 0.005) {
+      if (imgAspect > rectAspect) {
+        contentWidth = rect.width;
+        contentHeight = rect.width / imgAspect;
+        offsetY = (rect.height - contentHeight) / 2;
+      } else {
+        contentHeight = rect.height;
+        contentWidth = rect.height * imgAspect;
+        offsetX = (rect.width - contentWidth) / 2;
+      }
+    }
+
     return {
-      x: ((e.clientX - rect.left) / rect.width) * maskWidth,
-      y: ((e.clientY - rect.top) / rect.height) * maskHeight,
+      x: Math.max(0, Math.min(maskWidth - 1, ((e.clientX - rect.left - offsetX) / contentWidth) * maskWidth)),
+      y: Math.max(0, Math.min(maskHeight - 1, ((e.clientY - rect.top - offsetY) / contentHeight) * maskHeight)),
     };
   };
 
@@ -281,7 +301,7 @@ export function MaskEditor({
           <Button
             size="sm"
             variant="outline"
-            onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+            onClick={() => setZoom((z) => Math.max(1, Number((z >= 4 ? z / 2 : z - 0.5).toFixed(1))))}
             aria-label="Zoom out"
             disabled={zoom <= 1}
           >
@@ -293,9 +313,9 @@ export function MaskEditor({
           <Button
             size="sm"
             variant="outline"
-            onClick={() => setZoom((z) => Math.min(3, Number((z + 0.5).toFixed(1))))}
+            onClick={() => setZoom((z) => Math.min(16, Number((z >= 3 ? z * 2 : z + 0.5).toFixed(1))))}
             aria-label="Zoom in"
-            disabled={zoom >= 3}
+            disabled={zoom >= 16}
           >
             <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
@@ -344,6 +364,7 @@ export function MaskEditor({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
+            style={{ imageRendering: zoom >= 2 ? "pixelated" : "auto" }}
             className="max-h-[480px] w-full touch-none object-contain cursor-crosshair"
           />
         </div>

@@ -9,6 +9,8 @@ import {
   Film,
   Grid,
   Loader2,
+  RotateCcw,
+  Sparkles,
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +25,11 @@ export interface AutoSpriteLiveProgressProps {
   removeBackground: boolean;
   sheetFrameCount: number;
   isRunning: boolean;
+  selectedFrameName?: string | null;
+  refiningFrameName?: string | null;
+  onSelectFrame?: (frameName: string) => void;
+  onRefineFrame?: (frameName: string) => void;
+  onRetryFrame?: (frameName: string) => void;
   onCancel: () => void;
 }
 
@@ -108,13 +115,22 @@ export function AutoSpriteLiveProgress({
   removeBackground,
   sheetFrameCount,
   isRunning,
+  selectedFrameName = null,
+  refiningFrameName = null,
+  onSelectFrame,
+  onRefineFrame,
+  onRetryFrame,
   onCancel,
 }: AutoSpriteLiveProgressProps) {
   const [gridOpen, setGridOpen] = React.useState(true);
+  const [activeOverlayName, setActiveOverlayName] = React.useState<string | null>(null);
 
   if (!isRunning && liveFrames.length === 0 && progressState.stage === "idle") {
     return null;
   }
+
+  const selectedLiveFrame =
+    liveFrames.find((f) => f.name === selectedFrameName) ?? null;
 
   const totalTarget = Math.max(
     liveFrames.length,
@@ -293,17 +309,47 @@ export function AutoSpriteLiveProgress({
               {liveFrames.map((item) => {
                 const statusLabel =
                   item.status === "cutout-ready"
-                    ? "Cutout Ready"
+                    ? (item.refinePass ?? 0) > 0
+                      ? "Refined"
+                      : "Cutout Ready"
                     : item.status === "removing-bg"
                       ? "Removing BG"
                       : removeBackground
                         ? "Extracted · Queued"
                         : "Extracted";
+                const isSelected = selectedLiveFrame?.name === item.name && !isRunning;
+                const canActOnItem = !isRunning && Boolean(onRefineFrame || onRetryFrame);
 
                 return (
                   <div
                     key={item.name}
-                    className="relative aspect-square overflow-hidden rounded-xl border border-border bg-[repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] bg-[length:14px_14px]"
+                    role={onSelectFrame ? "button" : undefined}
+                    tabIndex={onSelectFrame ? 0 : undefined}
+                    onClick={() => {
+                      onSelectFrame?.(item.name);
+                      if (!isRunning) {
+                        setActiveOverlayName((cur) => (cur === item.name ? null : item.name));
+                      }
+                    }}
+                    onMouseLeave={() => {
+                      if (activeOverlayName === item.name) setActiveOverlayName(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (onSelectFrame && (e.key === "Enter" || e.key === " ")) {
+                        e.preventDefault();
+                        onSelectFrame(item.name);
+                        if (!isRunning) {
+                          setActiveOverlayName((cur) => (cur === item.name ? null : item.name));
+                        }
+                      }
+                    }}
+                    className={`group relative aspect-square overflow-hidden rounded-xl border bg-[repeating-conic-gradient(#1e293b_0%_25%,#0f172a_0%_50%)] bg-[length:14px_14px] transition-all ${
+                      onSelectFrame ? "cursor-pointer" : ""
+                    } ${
+                      isSelected
+                        ? "border-primary ring-2 ring-primary/45"
+                        : "border-border hover:border-primary/45"
+                    }`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -312,7 +358,7 @@ export function AutoSpriteLiveProgress({
                       className="h-full w-full object-contain"
                     />
 
-                    <div className="absolute inset-x-1.5 top-1.5 flex items-center justify-between gap-1">
+                    <div className="pointer-events-none absolute inset-x-1.5 top-1.5 z-20 flex items-center justify-between gap-1">
                       <span className="rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
                         #{item.index}
                       </span>
@@ -329,8 +375,57 @@ export function AutoSpriteLiveProgress({
                       </span>
                     </div>
 
+                    {/* Clean centered hover overlay scrim with buttons stacked one by one */}
+                    {canActOnItem ? (
+                      <div
+                        className={`absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/65 p-3 pb-8 backdrop-blur-[2px] transition-opacity duration-150 ${
+                          refiningFrameName === item.name || activeOverlayName === item.name
+                            ? "opacity-100 pointer-events-auto"
+                            : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex w-24 max-w-full flex-col gap-1.5">
+                          {onRefineFrame ? (
+                            <button
+                              type="button"
+                              onClick={() => onRefineFrame(item.name)}
+                              disabled={refiningFrameName === item.name}
+                              aria-label={`Refine auto frame ${item.index}`}
+                              title="Open brush refiner on this edited frame"
+                              className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-teal-400/60 bg-teal-950/90 px-2.5 text-[11px] font-semibold text-teal-100 shadow-sm transition-colors hover:bg-primary hover:text-primary-foreground cursor-pointer disabled:opacity-60"
+                            >
+                              {refiningFrameName === item.name ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>Refine</span>
+                            </button>
+                          ) : null}
+                          {onRetryFrame ? (
+                            <button
+                              type="button"
+                              onClick={() => onRetryFrame(item.name)}
+                              disabled={refiningFrameName === item.name}
+                              aria-label={`Retry auto frame ${item.index}`}
+                              title="Recreate background removal from original video frame"
+                              className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-white/25 bg-black/80 px-2.5 text-[11px] font-semibold text-white shadow-sm transition-colors hover:bg-white/20 cursor-pointer disabled:opacity-60"
+                            >
+                              {refiningFrameName === item.name ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>Retry</span>
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+
                     {/* Dark bottom gradient with per-frame filename, percentage & progress bar */}
-                    <div className="absolute inset-x-0 bottom-0 space-y-1 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-2 pb-2 pt-5">
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 space-y-1 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-2 pb-2 pt-5">
                       <div className="flex items-center justify-between gap-1 text-[10px] text-white">
                         <span className="truncate font-mono">{item.name}</span>
                         <span className="shrink-0 font-mono font-semibold tabular-nums text-teal-300">

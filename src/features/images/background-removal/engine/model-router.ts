@@ -38,7 +38,8 @@ export function routeBackgroundRemovalStrategy(
   width: number,
   height: number,
   device: DeviceCapabilityInput,
-  backdropHint?: BackdropHint
+  backdropHint?: BackdropHint,
+  refineMode = false
 ): RoutingDecision {
   const analysis = analyseImageCharacteristics(rgba, width, height, backdropHint);
   const { suspectedCategory, borderUniformity, backdropType, fgBgSeparation } = analysis;
@@ -117,32 +118,51 @@ export function routeBackgroundRemovalStrategy(
           reason: "General WASM fallback using Apache-2.0 ISNet (q8 44 MB).",
         };
   } else if (hasChromaKeyStrength) {
-    // WebGPU unavailable + uniform/keyed backdrop -> spill-protected chroma + general ISNet / portrait MODNet fallback
-    primary = {
-      modelId: "chroma-only",
-      provider: "cpu",
-      dtype: "fp32",
-      matteProfile: "chroma-assisted",
-      useChromaFusion: true,
-      reason: `WASM-only device with uniform ${backdropType} backdrop: spill-safe chroma with object protection.`,
-    };
-    fallback = isPortraitLike
+    // WebGPU unavailable + uniform/keyed backdrop -> spill-protected chroma (or ISNet first in deep refine) + fallback
+    const prefersNeuralFirstInRefine = refineMode && !lowMemoryDevice;
+    primary = prefersNeuralFirstInRefine
       ? {
-          modelId: "modnet",
+          modelId: isPortraitLike ? "modnet" : "isnet",
           provider: "wasm",
-          dtype: "fp32",
-          matteProfile,
+          dtype: isPortraitLike ? "fp32" : "q8",
+          matteProfile: isPortraitLike ? "portrait-soft" : "product-crisp",
           useChromaFusion: true,
-          reason: "Lightweight MODNet WASM portrait fallback (24.7 MB).",
+          reason: `Deep refine pass on ${backdropType}: neural segmentation fused with spill-protected chroma.`,
         }
       : {
-          modelId: "isnet",
-          provider: "wasm",
-          dtype: "q8",
-          matteProfile,
+          modelId: "chroma-only",
+          provider: "cpu",
+          dtype: "fp32",
+          matteProfile: "chroma-assisted",
           useChromaFusion: true,
-          reason: "Apache-2.0 ISNet (q8 44 MB) general object fallback.",
+          reason: `WASM-only device with uniform ${backdropType} backdrop: spill-safe chroma with object protection.`,
         };
+    fallback = prefersNeuralFirstInRefine
+      ? {
+          modelId: "chroma-only",
+          provider: "cpu",
+          dtype: "fp32",
+          matteProfile: "chroma-assisted",
+          useChromaFusion: true,
+          reason: "Local spill-safe chroma refinement fallback.",
+        }
+      : isPortraitLike
+        ? {
+            modelId: "modnet",
+            provider: "wasm",
+            dtype: "fp32",
+            matteProfile: "portrait-soft",
+            useChromaFusion: true,
+            reason: "Lightweight MODNet WASM portrait fallback (24.7 MB).",
+          }
+        : {
+            modelId: "isnet",
+            provider: "wasm",
+            dtype: "q8",
+            matteProfile,
+            useChromaFusion: true,
+            reason: "Apache-2.0 ISNet (q8 44 MB) general object fallback.",
+          };
   } else if (isPortraitLike) {
     // Human portraits on WASM-only devices use fast portrait MODNet (24.7 MB)
     primary = {

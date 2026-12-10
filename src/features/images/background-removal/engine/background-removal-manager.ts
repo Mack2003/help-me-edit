@@ -1,4 +1,8 @@
 import {
+  analyzePreCutoutAlpha,
+  buildRefinedMaskFromExistingCutout,
+} from "../utils/mask-processing";
+import {
   computeChromaKeyMask,
   fuseSegmentationWithChroma,
 } from "./chroma-key-engine";
@@ -30,6 +34,8 @@ export interface PipelineExecutionInput {
   device: DeviceCapabilityInput;
   solidBackgroundHex?: string;
   backdropHint?: BackdropHint;
+  refineMode?: boolean;
+  refinePass?: number;
   shouldCancel?: () => boolean;
   onProgress?: (update: PipelineProgressUpdate) => void;
 }
@@ -54,6 +60,8 @@ async function runSingleStrategyAttempt(
   height: number,
   decision: RoutingDecision,
   strategy: StrategySelection,
+  refineMode = false,
+  refinePass = 1,
   shouldCancel?: () => boolean,
   onProgress?: (update: PipelineProgressUpdate) => void
 ): Promise<CandidateAttempt> {
@@ -79,13 +87,18 @@ async function runSingleStrategyAttempt(
   let workingMask = seg.mask;
   if (strategy.useChromaFusion && strategy.modelId !== "chroma-only") {
     const chromaMask = computeChromaKeyMask(rgba, width, height, decision.analysis);
-    workingMask = fuseSegmentationWithChroma(workingMask, chromaMask, decision.analysis, rgba);
+    workingMask = fuseSegmentationWithChroma(workingMask, chromaMask, decision.analysis, rgba, {
+      refineMode,
+      refinePass,
+    });
   }
 
   onProgress?.({
     stage: "refining-matte",
     progress: 78,
-    message: "Refining edges & fine details...",
+    message: refineMode
+      ? "Deep-refining fringes & trapped interior pockets..."
+      : "Refining edges & fine details...",
   });
   const refined = refineAlphaMatte(
     workingMask,
@@ -94,7 +107,8 @@ async function runSingleStrategyAttempt(
     height,
     strategy.matteProfile,
     Boolean(decision.analysis.hasFineDetailSubject),
-    decision.analysis.backdropType
+    decision.analysis.backdropType,
+    { refineMode, refinePass }
   );
 
   if (shouldCancel?.()) throw new DOMException("Job cancelled", "AbortError");
@@ -136,18 +150,107 @@ export async function executeBackgroundRemovalPipeline(
     device,
     solidBackgroundHex,
     backdropHint,
+    refineMode = false,
+    refinePass = 1,
     shouldCancel,
     onProgress,
   } = input;
   const startedAt = Date.now();
 
+  // Pre-cutout sprite/cutout refinement path (preserves existing outer transparency while
+  // scrubbing semi-transparent colored borders & trapped interior background pockets)
+  const preCutout = refineMode ? analyzePreCutoutAlpha(rgba, width, height) : null;
+  if (refineMode && preCutout?.hasPreExistingCutout) {
+    if (shouldCancel?.()) throw new DOMException("Job cancelled", "AbortError");
+    onProgress?.({
+      stage: "refining-matte",
+      progress: 52,
+      message: "Refining cutout borders & trapped interior pockets...",
+    });
+    const effectivePalette: Array<[number, number, number]> = [
+      ...(backdropHint?.dominantBorderRgb ? [backdropHint.dominantBorderRgb] : []),
+      ...preCutout.fringePalette,
+    ];
+    const effectiveBackdrop =
+      backdropHint && backdropHint.backdropType !== "none"
+        ? backdropHint.backdropType
+        : preCutout.inferredBackdropType !== "none"
+          ? preCutout.inferredBackdropType
+          : "solid";
+    const seedMask = buildRefinedMaskFromExistingCutout(
+      rgba,
+      width,
+      height,
+      {
+        ...preCutout,
+        fringePalette: effectivePalette,
+        inferredBackdropType: effectiveBackdrop,
+      },
+      refinePass
+    );
+    const refined = refineAlphaMatte(
+      seedMask,
+      rgba,
+      width,
+      height,
+      "product-crisp",
+      false,
+      effectiveBackdrop,
+      {
+        refineMode: true,
+        refinePass,
+        overrideExteriorPalette: effectivePalette,
+      }
+    );
+    if (shouldCancel?.()) throw new DOMException("Job cancelled", "AbortError");
+    onProgress?.({
+      stage: "compositing",
+      progress: 90,
+      message: "Finalizing refined transparency...",
+    });
+    const composited = compositeRgbaWithMask(
+      refined.decontaminatedRgba,
+      refined.mask,
+      width,
+      height,
+      solidBackgroundHex
+    );
+    return {
+      rgba: composited.rgba,
+      alphaUint8: composited.alphaUint8,
+      diagnostics: {
+        modelId: "chroma-only",
+        provider: "cpu",
+        dtype: "fp32",
+        matteProfile: "product-crisp",
+        category: "uniform-backdrop",
+        backdropType: effectiveBackdrop,
+        dominantBorderRgb: effectivePalette[0],
+        retriedWithFallback: false,
+        qualityScore: 95,
+        durationMs: Date.now() - startedAt,
+        warnings: [],
+        refinePass,
+      },
+    };
+  }
+
   onProgress?.({
     stage: "analysing",
     progress: 16,
-    message: "Analysing image & selecting optimal strategy...",
+    message: refineMode
+      ? "Re-analysing cutout borders & enclosed pockets..."
+      : "Analysing image & selecting optimal strategy...",
   });
 
-  const decision = routeBackgroundRemovalStrategy(rgba, width, height, device, backdropHint);
+  const decision = routeBackgroundRemovalStrategy(
+    rgba,
+    width,
+    height,
+    device,
+    backdropHint,
+    refineMode
+  );
 
   let bestAttempt: CandidateAttempt | null = null;
   let retriedWithFallback = false;
@@ -159,6 +262,8 @@ export async function executeBackgroundRemovalPipeline(
       height,
       decision,
       decision.primary,
+      refineMode,
+      refinePass,
       shouldCancel,
       onProgress
     );
@@ -184,6 +289,8 @@ export async function executeBackgroundRemovalPipeline(
         height,
         decision,
         decision.fallback,
+        refineMode,
+        refinePass,
         shouldCancel,
         onProgress
       );
@@ -226,6 +333,8 @@ export async function executeBackgroundRemovalPipeline(
           useChromaFusion: true,
           reason: "Uniform-backdrop local chroma rescue fallback.",
         },
+        refineMode,
+        refinePass,
         shouldCancel,
         onProgress
       );
@@ -265,10 +374,12 @@ export async function executeBackgroundRemovalPipeline(
       matteProfile: bestAttempt.strategy.matteProfile,
       category: decision.analysis.suspectedCategory,
       backdropType: decision.analysis.backdropType,
+      dominantBorderRgb: decision.analysis.dominantBorderRgb,
       retriedWithFallback,
       qualityScore: bestAttempt.quality.score,
       durationMs: Date.now() - startedAt,
       warnings: bestAttempt.quality.warnings,
+      ...(refineMode ? { refinePass } : {}),
     },
   };
 }

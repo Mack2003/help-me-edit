@@ -228,6 +228,8 @@ async function processBgJob(jobId: string, payload: ImageWorkerPayload): Promise
     solidBackgroundHex:
       options.backgroundFill === "solid" ? options.backgroundColor : undefined,
     backdropHint: options.backdropHint,
+    refineMode: options.refineMode,
+    refinePass: options.refinePass,
     device: {
       webGpu: preferWebGpu,
       deviceMemoryGb: typeof navWithMem.deviceMemory === "number" ? navWithMem.deviceMemory : null,

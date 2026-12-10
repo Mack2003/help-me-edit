@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import type { ValidationRejection } from "@/components/upload/ValidationErrorBanner";
+import type { BackdropHint } from "@/features/images/background-removal/types/background-removal";
 import {
   computeExtractionTimestamps,
   probeVideoForExtraction,
@@ -40,6 +41,7 @@ export interface AutoSpriteLiveFrame {
   status: AutoSpriteFrameStatus;
   progress: number;
   previewUrl: string;
+  refinePass?: number;
 }
 
 export interface AutoSpriteSheetBridge {
@@ -48,6 +50,8 @@ export interface AutoSpriteSheetBridge {
     name: string;
     blob: Blob;
     groupName?: string;
+    sourceBlob?: Blob;
+    backdropHint?: BackdropHint;
   }) => Promise<void> | void;
   onFinalizeSerial?: (frames: ReadonlyArray<{ name: string; groupName?: string }>) => void;
   onFramesGenerated: (
@@ -75,6 +79,7 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
   const [rejections, setRejections] = React.useState<ValidationRejection[]>([]);
   const [isProbing, setIsProbing] = React.useState(false);
   const [liveFrames, setLiveFrames] = React.useState<AutoSpriteLiveFrame[]>([]);
+  const [selectedLiveFrameName, setSelectedLiveFrameName] = React.useState<string | null>(null);
 
   const registryRef = React.useRef<ObjectUrlRegistry | null>(null);
   const liveRegistryRef = React.useRef<ObjectUrlRegistry | null>(null);
@@ -247,6 +252,27 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     [getLiveRegistry]
   );
 
+  const syncRefinedLiveFrame = React.useCallback(
+    (name: string, refinedBlob: Blob, refinePass: number) => {
+      const liveRegistry = getLiveRegistry();
+      setLiveFrames((prev) =>
+        prev.map((item) => {
+          if (item.name !== name) return item;
+          const freshUrl = liveRegistry.create(refinedBlob);
+          liveRegistry.revoke(item.previewUrl);
+          return {
+            ...item,
+            status: "cutout-ready",
+            progress: 100,
+            previewUrl: freshUrl,
+            refinePass,
+          };
+        })
+      );
+    },
+    [getLiveRegistry]
+  );
+
   const setTrimRange = React.useCallback(
     (startSec: number, endSec: number) => {
       const dur = videoMeta?.durationSec ?? endSec;
@@ -278,6 +304,7 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     setErrorMessage(null);
     getLiveRegistry().revokeAll();
     setLiveFrames([]);
+    setSelectedLiveFrameName(null);
     if (!config.appendToExisting) {
       onClearSheet?.();
     }
@@ -415,6 +442,9 @@ export function useAutoSpriteSheet(bridge: AutoSpriteSheetBridge) {
     setCurrentTimestampSec,
     progressState,
     liveFrames,
+    selectedLiveFrameName,
+    setSelectedLiveFrameName,
+    syncRefinedLiveFrame,
     errorMessage,
     rejections,
     dismissRejection: (id: string) =>

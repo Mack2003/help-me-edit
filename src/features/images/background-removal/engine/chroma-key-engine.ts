@@ -140,25 +140,57 @@ export function fuseSegmentationWithChroma(
   aiMask: Float32Array,
   chromaMask: Float32Array,
   analysis: ImageAnalysisCharacteristics,
-  rgba?: Uint8ClampedArray
+  rgba?: Uint8ClampedArray,
+  options: { refineMode?: boolean; refinePass?: number } = {}
 ): Float32Array {
   const n = aiMask.length;
   const out = new Float32Array(n);
-  const weight = analysis.borderUniformity >= 0.92 ? 0.35 : 0.2;
+  const refineMode = Boolean(options.refineMode);
+  const weight =
+    analysis.borderUniformity >= 0.92
+      ? refineMode
+        ? 0.48
+        : 0.35
+      : refineMode
+        ? 0.3
+        : 0.2;
   const [bgR, bgG, bgB] = analysis.dominantBorderRgb;
   const isKeyedScreen =
     analysis.backdropType === "green-screen" || analysis.backdropType === "blue-screen";
+  const exteriorZeroCeil = refineMode ? 0.72 : 0.62;
+  const pocketSuppressCeil = refineMode ? 0.84 : 0.72;
 
   for (let i = 0; i < n; i++) {
     const ai = aiMask[i] ?? 0;
     const ck = chromaMask[i] ?? 0;
 
-    if (ai >= 0.88) {
+    if (ck === 0 && isKeyedScreen && rgba && ai < 0.98) {
+      const p = i * 4;
+      const r = rgba[p] ?? 0;
+      const g = rgba[p + 1] ?? 0;
+      const b = rgba[p + 2] ?? 0;
+      if (
+        isConfirmedBackdropColor(r, g, b, bgR, bgG, bgB, analysis.backdropType, 68) &&
+        perceptualDistance(r, g, b, bgR, bgG, bgB) <= 78
+      ) {
+        out[i] = 0;
+        continue;
+      }
+    }
+
+    if (ai >= 0.9 && !(ck === 0 && isKeyedScreen && ai < 0.94)) {
       // Protect confident neural foreground (prevents white-on-white erosion)
       out[i] = ai;
-    } else if (ck === 0 && ai < 0.55) {
-      // Remove weak halo bleeding onto verified border-connected backdrop
-      out[i] = Math.max(0, ai * (1 - weight * 2.2));
+    } else if (ck === 0 && ai < exteriorZeroCeil) {
+      // Zero out weak/medium neural bleed onto verified border-connected backdrop
+      // so semi-transparent background borders never ring the subject outline
+      out[i] = 0;
+    } else if (ck === 0) {
+      out[i] = Math.max(0, ai * (refineMode ? 0.32 : 0.45));
+    } else if (ck > 0 && ck < 0.85 && analysis.backdropType !== "none") {
+      // Optical anti-aliased boundary transition: favor exact pixel chroma edge cleanly
+      const edgeWeight = Math.max(weight, refineMode ? 0.65 : 0.52);
+      out[i] = ai * (1 - edgeWeight) + ck * edgeWeight;
     } else if (ck >= 0.9 && rgba) {
       const p = i * 4;
       const r = rgba[p] ?? 0;
@@ -172,11 +204,11 @@ export function fuseSegmentationWithChroma(
         bgG,
         bgB,
         analysis.backdropType,
-        44
+        refineMode ? 52 : 46
       );
-      if (isBgColor && ai < 0.48) {
-        // Revealed enclosed background pocket matching screen color -> push cleanly toward 0
-        out[i] = Math.max(0, ai * 0.45);
+      if (isBgColor && (isKeyedScreen ? ai < pocketSuppressCeil : ai < 0.56)) {
+        // Revealed enclosed background pocket matching backdrop color -> clear cleanly to 0
+        out[i] = ai < (isKeyedScreen ? 0.68 : 0.44) ? 0 : Math.max(0, ai * 0.2);
       } else if (!isBgColor && isKeyedScreen) {
         // Non-background pixel on a green/blue screen (e.g. spill-tinted white top, teal door):
         // never allow neural saliency under-confidence to erase the object!

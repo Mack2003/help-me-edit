@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import Image from "next/image";
-import { SlidersHorizontal } from "lucide-react";
+import { RotateCcw, SlidersHorizontal, Sparkles } from "lucide-react";
+import { CutoutRefinerModal } from "@/components/media/CutoutRefinerModal";
 import { ImageComparisonSlider } from "@/components/media/ImageComparisonSlider";
 import { BatchSummaryBar } from "@/components/processing/BatchSummaryBar";
 import { CapabilityNotice } from "@/components/shared/CapabilityNotice";
@@ -33,6 +34,8 @@ export function ImageStudio() {
     loadSample,
     processAllPending,
     retryJob,
+    applyRefinedResult,
+    refiningJobId,
     cancelJob,
     cancelAll,
     removeJob,
@@ -44,6 +47,7 @@ export function ImageStudio() {
   } = useImageStudio();
 
   const [editingJobId, setEditingJobId] = React.useState<string | null>(null);
+  const [refinerModalJobId, setRefinerModalJobId] = React.useState<string | null>(null);
 
   // Clipboard paste support (Ctrl/Cmd+V) for quick screenshot/image workflows
   React.useEffect(() => {
@@ -73,6 +77,10 @@ export function ImageStudio() {
       : null;
 
   const isEditingMask = Boolean(selectedJob && editingJobId === selectedJob.id);
+  const refinerJob = React.useMemo(
+    () => (refinerModalJobId ? jobs.find((j) => j.id === refinerModalJobId) ?? null : null),
+    [jobs, refinerModalJobId]
+  );
 
   return (
     <ToolErrorBoundary toolName="Image Tools">
@@ -220,13 +228,47 @@ export function ImageStudio() {
                     onClose={() => setEditingJobId(null)}
                   />
                 ) : (
-                  <ImageComparisonSlider
-                    beforeUrl={selectedJob.previewUrl}
-                    afterUrl={selectedJob.outputUrl}
-                    beforeLabel={selectedJob.source.detectedFormat.toUpperCase()}
-                    afterLabel={selectedJob.result.outputFormat.toUpperCase()}
-                    alt={selectedJob.source.sanitizedName}
-                  />
+                  <div className="group relative">
+                    <ImageComparisonSlider
+                      beforeUrl={selectedJob.previewUrl}
+                      afterUrl={selectedJob.outputUrl}
+                      beforeLabel={selectedJob.source.detectedFormat.toUpperCase()}
+                      afterLabel={selectedJob.result.outputFormat.toUpperCase()}
+                      alt={selectedJob.source.sanitizedName}
+                    />
+                    <div
+                      role="group"
+                      aria-label="Edited image overlay actions"
+                      className="absolute right-3 bottom-3 z-20 flex flex-col gap-1.5 rounded-xl border border-white/20 bg-black/80 p-1.5 backdrop-blur-md shadow-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
+                    >
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setRefinerModalJobId(selectedJob.id)}
+                        disabled={hasActiveJobs || refiningJobId === selectedJob.id}
+                        aria-label="Refine edited result"
+                        title="Open interactive refine brush & auto-cleanup on this edited result"
+                        className="h-7 w-24 justify-center px-2.5 text-xs font-semibold text-teal-100 hover:bg-primary hover:text-primary-foreground"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Refine</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          void retryJob(selectedJob.id);
+                        }}
+                        disabled={hasActiveJobs || refiningJobId === selectedJob.id}
+                        aria-label="Retry from original image"
+                        title="Recreate background removal from original image"
+                        className="h-7 w-24 justify-center px-2.5 text-xs font-semibold text-white hover:bg-white/20"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Retry</span>
+                      </Button>
+                    </div>
+                  </div>
                 )}
               </div>
             ) : null}
@@ -242,7 +284,12 @@ export function ImageStudio() {
             <ImageProcessingGallery
               jobs={jobs}
               selectedJobId={selectedJob?.id ?? null}
+              refiningJobId={refiningJobId}
               onSelectJob={setSelectedJobId}
+              onRefine={(id) => {
+                setSelectedJobId(id);
+                setRefinerModalJobId(id);
+              }}
               onCancel={cancelJob}
               onRetry={retryJob}
               onRemove={removeJob}
@@ -261,6 +308,33 @@ export function ImageStudio() {
             />
           </aside>
         </div>
+
+        {refinerJob && refinerJob.result ? (
+          <CutoutRefinerModal
+            open
+            title={refinerJob.result.outputName}
+            sourceBlob={refinerJob.result.blob}
+            backdropHint={refinerJob.options.backdropHint}
+            outputFormat={
+              refinerJob.result.outputFormat === "webp" ||
+              refinerJob.result.outputFormat === "avif"
+                ? refinerJob.result.outputFormat
+                : "png"
+            }
+            quality={refinerJob.options.quality}
+            lossless={refinerJob.options.lossless}
+            backgroundHex={
+              refinerJob.options.backgroundFill === "solid"
+                ? refinerJob.options.backgroundColor
+                : undefined
+            }
+            onConfirm={async (refinedBlob, alphaMask) => {
+              applyRefinedResult(refinerJob.id, refinedBlob, alphaMask);
+              setRefinerModalJobId(null);
+            }}
+            onCancel={() => setRefinerModalJobId(null)}
+          />
+        ) : null}
       </div>
     </ToolErrorBoundary>
   );

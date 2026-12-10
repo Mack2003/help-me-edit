@@ -126,10 +126,12 @@ export interface BackgroundRemovalDiagnostics {
   matteProfile: MatteProfile;
   category: SubjectCategory;
   backdropType: UniformBackdropType;
+  dominantBorderRgb?: [number, number, number];
   retriedWithFallback: boolean;
   qualityScore: number;
   durationMs: number;
   warnings: string[];
+  refinePass?: number;
 }
 
 export interface BackgroundRemovalRunOptions {
